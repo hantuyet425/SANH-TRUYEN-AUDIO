@@ -13,7 +13,7 @@ on:
         required: true
         type: string
       max_parallel:
-        description: Maximum number of chapter jobs requested to run at the same time (50; actual concurrency depends on GitHub runner limits)
+        description: Maximum number of chapter group jobs requested to run at the same time (50; actual concurrency depends on GitHub runner limits)
         required: false
         default: "50"
         type: choice
@@ -80,7 +80,7 @@ jobs:
               f.write(result.stdout)
           PY
 
-      - name: Build one matrix entry for every chapter
+      - name: Build one matrix entry for every two chapters
         id: plan
         env:
           JOB_ID: ${{ inputs.job_id }}
@@ -90,7 +90,7 @@ jobs:
             --output work/plan \
             --prepare-matrix
 
-      - name: Upload source payload for chapter jobs
+      - name: Upload source payload for chapter group jobs
         uses: actions/upload-artifact@v4
         with:
           name: audio-payload-${{ inputs.job_id }}
@@ -128,7 +128,7 @@ jobs:
           name: audio-payload-${{ inputs.job_id }}
           path: work/input
 
-      - name: Synthesize exactly one chapter into one MP3
+      - name: Synthesize up to two chapters into one MP3
         env:
           JOB_ID: ${{ inputs.job_id }}
           SEGMENT_INDEX: ${{ matrix.segment_index }}
@@ -138,7 +138,7 @@ jobs:
             --output work/segment \
             --segment-index "$SEGMENT_INDEX"
 
-      - name: Upload chapter MP3 result
+      - name: Upload chapter group MP3 result
         uses: actions/upload-artifact@v4
         with:
           name: tts-${{ matrix.segment_label }}-of-${{ needs.prepare.outputs.segment_count }}
@@ -176,14 +176,14 @@ jobs:
           name: audio-payload-${{ inputs.job_id }}
           path: work/input
 
-      - name: Download every chapter MP3
+      - name: Download every chapter group MP3
         uses: actions/download-artifact@v4
         with:
           pattern: tts-*
           path: work/segments
           merge-multiple: true
 
-      - name: Merge all chapter MP3 files in original order into one audiobook
+      - name: Merge all chapter group MP3 files in original order into one audiobook
         env:
           JOB_ID: ${{ inputs.job_id }}
           AUDIO_INDEX: ${{ github.run_number }}

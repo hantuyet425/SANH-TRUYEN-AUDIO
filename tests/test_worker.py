@@ -17,6 +17,7 @@ from worker.run_job import (
     TTS_RETRY_BASE_DELAY_SECONDS,
     build_audio_plan,
     build_chapter_audio_plan,
+    build_group_audio_plan,
     build_segment_matrix,
     create_audio,
     create_audio_segment,
@@ -193,7 +194,7 @@ class AudioWorkerTests(unittest.TestCase):
         self.assertEqual([chapter["segments"] for chapter in chapters], [1, 1])
         self.assertEqual([chapter["first_segment"] for chapter in chapters], [1, 2])
 
-    def test_matrix_contains_one_job_per_chapter(self):
+    def test_matrix_contains_one_job_per_two_chapters(self):
         source = (
             "Chương 1: Mở đầu\nNội dung một."
             + "\n\nChương 2: Tiếp theo\nNội dung hai."
@@ -202,36 +203,45 @@ class AudioWorkerTests(unittest.TestCase):
         self.assertEqual(build_segment_matrix(source)["include"], [
             {"segment_index": 1, "segment_label": "001"},
             {"segment_index": 2, "segment_label": "002"},
-            {"segment_index": 3, "segment_label": "003"},
         ])
+        chapters, groups = build_group_audio_plan(source)
+        self.assertEqual(groups, [
+            "Chương 1: Mở đầu. Nội dung một.\n\nChương 2: Tiếp theo. Nội dung hai.",
+            "Chương 3: Kết thúc. Nội dung ba.",
+        ])
+        self.assertEqual([c["first_segment"] for c in chapters], [1, 1, 2])
+        self.assertEqual([c["last_segment"] for c in chapters], [1, 1, 2])
 
-    def test_matrix_rejects_more_than_githubs_256_chapter_limit(self):
-        source = "\n\n".join(
-            f"Chương {index}: Tiêu đề\nNội dung {index}"
-            for index in range(1, 258)
-        )
+    def test_matrix_handles_416_chapters_and_512_chapter_limit(self):
+        def source(count):
+            return "\n\n".join(
+                f"Chương {index}: Tiêu đề\nNội dung {index}"
+                for index in range(1, count + 1)
+            )
+        for count, expected in [(1, 1), (2, 1), (3, 2), (416, 208), (511, 256), (512, 256)]:
+            with self.subTest(count=count):
+                self.assertEqual(len(build_segment_matrix(source(count))["include"]), expected)
         with self.assertRaisesRegex(RuntimeError, "at most 256 matrix jobs"):
-            build_segment_matrix(source)
+            build_segment_matrix(source(513))
 
     def test_prepare_matrix_writes_only_segment_ids_to_github_output(self):
         source = "Chương 1: Mở đầu\nNội dung A\n\nChương 2: Tiếp theo\nNội dung B"
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary) / "github-output.txt"
             summary = write_segment_matrix_outputs(source, output)
-            self.assertEqual(summary["segment_count"], 2)
+            self.assertEqual(summary["segment_count"], 1)
             values = dict(line.split("=", 1)
                           for line in output.read_text(encoding="utf-8").splitlines())
             self.assertEqual(json.loads(values["segment_matrix"]), {
                 "include": [
                     {"segment_index": 1, "segment_label": "001"},
-                    {"segment_index": 2, "segment_label": "002"},
                 ]
             })
-            self.assertEqual(values["segment_count"], "2")
+            self.assertEqual(values["segment_count"], "1")
             self.assertNotIn("Nội dung A", output.read_text(encoding="utf-8"))
             self.assertNotIn("Nội dung B", output.read_text(encoding="utf-8"))
 
-    def test_one_chapter_job_saves_the_whole_chapter_as_one_mp3(self):
+    def test_two_chapter_job_saves_both_whole_chapters_as_one_mp3(self):
         async def fake_synthesize(text, voice, rate, destination):
             destination.write_bytes(("tts:" + text).encode("utf-8"))
         payload = {
@@ -242,17 +252,18 @@ class AudioWorkerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             output = Path(temporary) / "segment"
             with patch.object(run_job, "synthesize_chunk", side_effect=fake_synthesize):
-                summary = asyncio.run(create_audio_segment(payload, output, 2))
-            self.assertEqual(summary["segment_index"], 2)
-            self.assertEqual(summary["total_segments"], 2)
-            self.assertEqual(summary["characters"], len("Chương 2: Sau. NỘI_DUNG_2"))
-            self.assertEqual([p.name for p in output.iterdir()], ["tts 002-002.mp3"])
+                summary = asyncio.run(create_audio_segment(payload, output, 1))
+            expected = "Chương 1: Đầu. NỘI_DUNG_1\n\nChương 2: Sau. NỘI_DUNG_2"
+            self.assertEqual(summary["segment_index"], 1)
+            self.assertEqual(summary["total_segments"], 1)
+            self.assertEqual(summary["characters"], len(expected))
+            self.assertEqual([p.name for p in output.iterdir()], ["tts 001-001.mp3"])
             self.assertEqual(
-                (output / "tts 002-002.mp3").read_bytes(),
-                "tts:Chương 2: Sau. NỘI_DUNG_2".encode("utf-8"),
+                (output / "tts 001-001.mp3").read_bytes(),
+                ("tts:" + expected).encode("utf-8"),
             )
 
-    def test_individual_plain_chapters_merge_in_original_order(self):
+    def test_chapter_groups_merge_in_original_order(self):
         def fake_merge(parts, output, work_dir):
             output.write_bytes(b"|".join(path.read_bytes() for path in parts))
         payload = {
@@ -268,25 +279,28 @@ class AudioWorkerTests(unittest.TestCase):
             root = Path(temporary)
             segments = root / "segments"
             segments.mkdir()
-            for index, value in enumerate((b"chapter-1", b"chapter-2", b"chapter-3"), start=1):
-                (segments / f"tts {index:03d}-003.mp3").write_bytes(value)
+            for index, value in enumerate((b"chapter-1|chapter-2", b"chapter-3"), start=1):
+                (segments / f"tts {index:03d}-002.mp3").write_bytes(value)
             with patch.object(run_job, "merge_mp3", side_effect=fake_merge):
                 summary = merge_audio_segments(
                     payload, segments, root / "result", max_parallel=50,
                     output_name="au7.mp3",
                 )
-            self.assertEqual(summary["segments"], 3)
+            self.assertEqual(summary["segments"], 2)
             self.assertEqual(summary["chapters"], 3)
             self.assertEqual((root / "result" / "au7.mp3").read_bytes(),
                              b"chapter-1|chapter-2|chapter-3")
             manifest = json.loads((root / "result" / "manifest.json").read_text(encoding="utf-8"))
-            self.assertEqual(manifest["total_segments"], 3)
+            self.assertEqual(manifest["total_segments"], 2)
             self.assertEqual(manifest["total_chapters"], 3)
             self.assertEqual(manifest["segments_per_chapter"], 1)
+            self.assertEqual(manifest["chapters_per_group"], 2)
+            self.assertEqual(manifest["parallel_groups"], 50)
+            self.assertEqual([c["first_segment"] for c in manifest["chapters"]], [1, 1, 2])
             self.assertEqual(manifest["audio_file"], "au7.mp3")
             self.assertEqual(manifest["parallel_chapters"], 50)
 
-    def test_merge_rejects_a_missing_chapter_mp3(self):
+    def test_merge_rejects_a_missing_group_mp3(self):
         payload = {
             "text": (
                 "Chương 1: Đầu\nNỘI_DUNG_1"
@@ -300,8 +314,8 @@ class AudioWorkerTests(unittest.TestCase):
             root = Path(temporary)
             segments = root / "segments"
             segments.mkdir()
-            (segments / "tts 001-003.mp3").write_bytes(b"audio")
-            with self.assertRaisesRegex(RuntimeError, "Chapter artifacts are incomplete"):
+            (segments / "tts 001-002.mp3").write_bytes(b"audio")
+            with self.assertRaisesRegex(RuntimeError, "Chapter group artifacts are incomplete"):
                 merge_audio_segments(payload, segments, root / "result")
 
     def test_four_matrix_shards_merge_plain_mp3_segments(self):
