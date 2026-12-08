@@ -341,11 +341,11 @@ def synthesize_vieneu(text: str, rate: str, output: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="sanh-vieneu-") as tmp:
         root = Path(tmp)
         tts = Vieneu(mode="v3turbo", backend="onnx", precision="fp32")
-        matches = [voice_id for label, voice_id in tts.list_preset_voices()
-                   if unicodedata.normalize("NFC", label).strip().casefold() == "ngọc huyền"]
-        if len(matches) != 1:
-            raise RuntimeError("Official VieNeu Ngoc Huyen preset missing or ambiguous.")
-        selected_voice = matches[0]
+        # Labels include a star and description; the canonical preset ID is exact.
+        selected_voice = "Ngọc Huyền"
+        if selected_voice not in {voice_id for _, voice_id in tts.list_preset_voices()}:
+            raise RuntimeError("Official VieNeu Ngoc Huyen preset missing.")
+        print(f"VieNeu preset: {selected_voice}", flush=True)
         wav = root / "speech.wav"
         # Keep foreign names unmodified; VieNeu's bilingual phonemizer handles them.
         chunks = split_text(unicodedata.normalize("NFC", text), max_chars=900)
