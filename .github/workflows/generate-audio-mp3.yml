@@ -136,7 +136,7 @@ jobs:
           with open("work/input/payload.json", encoding="utf-8") as f:
               payload = json.load(f)
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
-              f.write("piper=" + str(payload.get("voice") in {"piper-ngochuyen", "vieneu-ngochuyen"}).lower() + "\n")
+              f.write("piper=" + str(payload.get("voice") == "piper-ngochuyen").lower() + "\n")
               f.write("vieneu=" + str(payload.get("voice") == "vieneu-ngochuyen").lower() + "\n")
           PY
 
