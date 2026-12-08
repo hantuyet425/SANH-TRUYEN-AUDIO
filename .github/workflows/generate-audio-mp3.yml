@@ -136,7 +136,8 @@ jobs:
           with open("work/input/payload.json", encoding="utf-8") as f:
               payload = json.load(f)
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
-              f.write("piper=" + str(payload.get("voice") == "piper-ngochuyen").lower() + "\n")
+              f.write("piper=" + str(payload.get("voice") in {"piper-ngochuyen", "vieneu-ngochuyen"}).lower() + "\n")
+              f.write("vieneu=" + str(payload.get("voice") == "vieneu-ngochuyen").lower() + "\n")
           PY
 
       - name: Restore verified Piper model
@@ -161,6 +162,17 @@ jobs:
           fi
           echo '88bc21477831dd99759cff164f0ab270e258faf435d01741f0211ff8620255e2  models/ngochuyennew.onnx' | sha256sum -c -
           echo 'c5d8d0f6564925f7b5933a6baf2dcb1529dd06fb6922da4a13ca3d6e7f09a26c  models/ngochuyennew.onnx.json' | sha256sum -c -
+
+      - name: Restore VieNeu Turbo model cache
+        if: steps.voice.outputs.vieneu == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface/hub
+          key: vieneu-turbo-3.8.3-fp32-linux-v1
+
+      - name: Install VieNeu Turbo CPU
+        if: steps.voice.outputs.vieneu == 'true'
+        run: python -m pip install --disable-pip-version-check vieneu==3.8.3
 
       - name: Synthesize up to two chapters into one MP3
         env:
