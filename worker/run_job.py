@@ -258,13 +258,11 @@ def synthesize_piper(text: str, rate: str, output: Path) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="sanh-piper-") as tmp:
         root = Path(tmp)
-        source = root / "text.txt"
-        source.write_text(text, encoding="utf-8")
         wav = root / "speech.wav"
         import sys
         subprocess.run(
             [sys.executable, "-m", "piper", "--model", str(model.resolve()),
-             "--output_file", str(wav), "--length_scale", str(1.0 / speed)],
+             "-f", str(wav), "--length-scale", str(1.0 / speed)],
             input=text, text=True, encoding="utf-8", check=True,
         )
         if not wav.is_file() or wav.stat().st_size <= 44:
