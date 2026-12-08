@@ -7,6 +7,7 @@ import os
 import re
 import subprocess
 import tempfile
+import unicodedata
 import zipfile
 from pathlib import Path
 from typing import Any, Awaitable, Callable
@@ -16,6 +17,8 @@ import edge_tts
 MAX_CONCURRENT_SEGMENTS = 4  # Legacy in-process path
 DEFAULT_MAX_PARALLEL_JOBS = 50  # GitHub Actions per-group matrix
 CHAPTERS_PER_GROUP = 2
+PIPER_VOICE = "piper-ngochuyen"
+SUPPORTED_VOICES = {"vi-VN-NamMinhNeural", "vi-VN-HoaiMyNeural", PIPER_VOICE}
 MAX_SEGMENT_CHARACTERS = 5000
 TTS_RETRY_ATTEMPTS = 5
 TTS_RETRY_BASE_DELAY_SECONDS = 3
@@ -247,7 +250,85 @@ def rate_string(rate: float) -> str:
     return f"{delta:+d}%"
 
 
+def piper_input(text: str, limit: int = 600) -> str:
+    """Use bounded utterances and the desktop engine's typography normalization."""
+    text = unicodedata.normalize("NFC", text)
+    text = text.translate(str.maketrans({"。": ".", "！": "!", "？": "?", "，": ",",
+                                       "、": ",", "；": ";", "：": ":"}))
+    text = re.sub(r"(?<=\d)[ \t]*[-‐‑–—][ \t]*(?=\d)", " đến ", text)
+    text = re.sub(r"(?<![\w])[-−](?=\d)", " âm ", text)
+    text = re.sub(r"(?<=\w)[ \t]*[-‐‑]+[ \t]*(?=\w)", " ", text)
+    text = re.sub(r"(?m)^[ \t]*[-‐‑–—]+[ \t]*", "", text)
+    text = re.sub(r"[-‐‑–—]+", ", ", text)
+    text = re.sub(r'[【】\[\]{}()〈〉《》「」『』“”„«»"]', " ", text)
+    text = re.sub(r"(?<!\w)['‘’]+|['‘’]+(?!\w)", " ", text)
+    text = re.sub(r"(?<=\d)[ \t]*%", " phần trăm", text)
+    text = re.sub(r"(?<=\d)[ \t]*/[ \t]*(?=\d)", " trên ", text)
+    text = re.sub(r"×[ \t]*(?=\d)", " nhân ", text)
+    text = re.sub(r"[→⇒]", " thành ", text)
+    text = re.sub(r"(?:\.{2,}|…+)", ".", text)
+    text = re.sub(r"[!?]{2,}", lambda m: m.group()[0], text)
+    text = re.sub(r"[~～*#_•◆★☆|`\\]", " ", text)
+    lines = [" ".join(line.split()) for line in text.splitlines()]
+    text = "\n".join(line for line in lines if any(c.isalnum() for c in line)).strip()
+    parts = []
+    while len(text) > limit:
+        window = text[:limit + 1]
+        breaks = [m.end() for m in re.finditer(r"(?:[.!?;:]\s+|\n+)", window)
+                  if limit // 2 <= m.end() <= limit]
+        cut = breaks[-1] if breaks else max(window.rfind(" ", 0, limit + 1),
+                                              window.rfind("\n", 0, limit + 1))
+        if cut <= 0:
+            cut = limit
+            while cut > 1 and unicodedata.combining(text[cut]):
+                cut -= 1
+        parts.append(" ".join(text[:cut].split()))
+        text = text[cut:].strip()
+    if text:
+        parts.append(" ".join(text.split()))
+    if not parts:
+        raise RuntimeError("Piper input is empty after typography normalization.")
+    return "\n".join(parts) + "\n"
+
+
+def synthesize_piper(text: str, rate: str, output: Path) -> None:
+    """Run Piper in a separate process, loading its model once per group."""
+    model = Path(os.environ.get("PIPER_MODEL_PATH", "models/ngochuyennew.onnx"))
+    if not model.is_file() or not Path(str(model) + ".json").is_file():
+        raise RuntimeError("Piper model/config missing; provision the verified model first.")
+    speed = 1.0 + int(rate.rstrip("%")) / 100.0
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="sanh-piper-") as tmp:
+        root = Path(tmp)
+        wav = root / "speech.wav"
+        source = root / "speech.txt"
+        source.write_text(piper_input(text), encoding="utf-8")
+        import sys
+        subprocess.run(
+            [sys.executable, "-m", "piper", "--model", str(model.resolve()),
+             "-f", str(wav), "--length-scale", str(1.0 / speed),
+             "--sentence-silence", "0.25", "--input-file", str(source)],
+            check=True,
+        )
+        if not wav.is_file() or wav.stat().st_size <= 44:
+            raise RuntimeError("Piper returned no audio.")
+        encoded = root / "speech.mp3"
+        subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+             "-i", str(wav), "-ac", "1", "-ar", "22050",
+             "-c:a", "libmp3lame", "-b:a", "128k", str(encoded)],
+            check=True,
+        )
+        if not encoded.is_file() or encoded.stat().st_size == 0:
+            raise RuntimeError("Piper MP3 encoding failed.")
+        import shutil
+        shutil.copyfile(encoded, output)
+
+
 async def synthesize_chunk(text: str, voice: str, rate: str, output: Path) -> None:
+    if voice == PIPER_VOICE:
+        await asyncio.to_thread(synthesize_piper, text, rate, output)
+        return
     last_error: Exception | None = None
     for attempt in range(TTS_RETRY_ATTEMPTS):
         try:
@@ -329,7 +410,7 @@ async def create_audio(
     text = payload["text"]
     voice = str(payload.get("voice") or "vi-VN-NamMinhNeural")
     rate = rate_string(float(payload.get("rate", 1.0)))
-    if voice not in {"vi-VN-NamMinhNeural", "vi-VN-HoaiMyNeural"}:
+    if voice not in SUPPORTED_VOICES:
         raise RuntimeError("Unsupported Vietnamese voice selected.")
 
     chapter_manifest, segment_texts = build_audio_plan(text, max_chars=max_chars)
@@ -387,7 +468,7 @@ async def create_audio_shard(
 
     voice = str(payload.get("voice") or "vi-VN-NamMinhNeural")
     rate = rate_string(float(payload.get("rate", 1.0)))
-    if voice not in {"vi-VN-NamMinhNeural", "vi-VN-HoaiMyNeural"}:
+    if voice not in SUPPORTED_VOICES:
         raise RuntimeError("Unsupported Vietnamese voice selected.")
     chapters, segment_texts = build_audio_plan(payload["text"])
     assigned = [
@@ -442,7 +523,7 @@ async def create_audio_segment(
     """Synthesize up to two consecutive whole chapters as one ordinary MP3."""
     voice = str(payload.get("voice") or "vi-VN-NamMinhNeural")
     rate = rate_string(float(payload.get("rate", 1.0)))
-    if voice not in {"vi-VN-NamMinhNeural", "vi-VN-HoaiMyNeural"}:
+    if voice not in SUPPORTED_VOICES:
         raise RuntimeError("Unsupported Vietnamese voice selected.")
 
     _chapters, chapter_texts = build_group_audio_plan(payload["text"])
@@ -472,7 +553,7 @@ def merge_audio_segments(
     """Merge one MP3 per chapter group into one ordered auN.mp3 audiobook."""
     voice = str(payload.get("voice") or "vi-VN-NamMinhNeural")
     rate = rate_string(float(payload.get("rate", 1.0)))
-    if voice not in {"vi-VN-NamMinhNeural", "vi-VN-HoaiMyNeural"}:
+    if voice not in SUPPORTED_VOICES:
         raise RuntimeError("Unsupported Vietnamese voice selected.")
     if max_parallel not in {1, 2, 3, 4, 6, 8, 10, 20, 30, 50}:
         raise RuntimeError("max_parallel must be one of: 1, 2, 3, 4, 6, 8, 10, 20, 30, 50.")
