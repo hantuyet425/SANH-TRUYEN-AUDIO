@@ -330,35 +330,22 @@ def synthesize_piper(text: str, rate: str, output: Path) -> None:
 
 
 def synthesize_vieneu(text: str, rate: str, output: Path) -> None:
-    """VieNeu Turbo bilingual synthesis using only a synthetic Ngoc Huyen reference."""
-    import sys
+    """VieNeu Turbo bilingual synthesis using the official Ngoc Huyen preset."""
     import shutil
     import numpy as np
     import soundfile as sf
     from vieneu import Vieneu
 
-    model = Path(os.environ.get("PIPER_MODEL_PATH", "models/ngochuyennew.onnx"))
-    if not model.is_file() or not Path(str(model) + ".json").is_file():
-        raise RuntimeError("Verified Ngoc Huyen reference model is missing.")
     speed = 1.0 + int(rate.rstrip("%")) / 100.0
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="sanh-vieneu-") as tmp:
         root = Path(tmp)
-        reference = root / "reference.wav"
-        # Use the same approved synthetic model, not any built-in VieNeu voice.
-        # A single Vietnamese sentence avoids the Piper 1.3.0 inter-sentence bug.
-        subprocess.run(
-            [sys.executable, "-m", "piper", "--model", str(model.resolve()),
-             "-f", str(reference), "--length-scale", "1.0",
-             "--sentence-silence", "0.24"],
-            input="Buổi sáng hôm nay thật bình yên, từng tia nắng nhẹ nhàng chiếu xuống con đường nhỏ.\n",
-            text=True, encoding="utf-8", check=True,
-        )
-        if not reference.is_file() or reference.stat().st_size <= 44:
-            raise RuntimeError("Failed to generate Ngoc Huyen reference.")
-        # FP32 is intentional: INT8 can produce invalid audio on CPUs without VNNI.
-        tts = Vieneu(backend="onnx", precision="fp32")
-        tts.add_voice("Sanh Ngoc Huyen", str(reference), denoise=False)
+        tts = Vieneu(mode="v3turbo", backend="onnx", precision="fp32")
+        matches = [voice_id for label, voice_id in tts.list_preset_voices()
+                   if unicodedata.normalize("NFC", label).strip().casefold() == "ngọc huyền"]
+        if len(matches) != 1:
+            raise RuntimeError("Official VieNeu Ngoc Huyen preset missing or ambiguous.")
+        selected_voice = matches[0]
         wav = root / "speech.wav"
         # Keep foreign names unmodified; VieNeu's bilingual phonemizer handles them.
         chunks = split_text(unicodedata.normalize("NFC", text), max_chars=900)
@@ -367,7 +354,7 @@ def synthesize_vieneu(text: str, rate: str, output: Path) -> None:
         with sf.SoundFile(str(wav), mode="w", samplerate=48000,
                           channels=1, subtype="PCM_16") as stream:
             for index, chunk in enumerate(chunks, 1):
-                samples = np.asarray(tts.infer(chunk, voice="Sanh Ngoc Huyen",
+                samples = np.asarray(tts.infer(chunk, voice=selected_voice,
                                                max_chars=256), dtype=np.float32).reshape(-1)
                 if samples.size < 4800 or not np.isfinite(samples).all():
                     raise RuntimeError(f"VieNeu returned invalid audio in chunk {index}.")
