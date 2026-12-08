@@ -304,17 +304,20 @@ def synthesize_piper(text: str, rate: str, output: Path) -> None:
         source = root / "speech.txt"
         source.write_text(piper_input(text), encoding="utf-8")
         import sys
+        # Piper 1.3.0 computes silence bytes as int(rate * seconds * 2).
+        # At 22050 Hz, 0.25 gives 11025 bytes and misaligns 16-bit PCM.
+        # 0.24 gives 10584 bytes (5292 whole samples), preserving alignment.
         subprocess.run(
             [sys.executable, "-m", "piper", "--model", str(model.resolve()),
              "-f", str(wav), "--length-scale", str(1.0 / speed),
-             "--sentence-silence", "0.25", "--input-file", str(source)],
+             "--sentence-silence", "0.24", "--input-file", str(source)],
             check=True,
         )
         if not wav.is_file() or wav.stat().st_size <= 44:
             raise RuntimeError("Piper returned no audio.")
         encoded = root / "speech.mp3"
         subprocess.run(
-            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-xerror", "-y",
              "-i", str(wav), "-ac", "1", "-ar", "22050",
              "-c:a", "libmp3lame", "-b:a", "128k", str(encoded)],
             check=True,
