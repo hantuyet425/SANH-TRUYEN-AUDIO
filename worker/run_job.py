@@ -18,7 +18,8 @@ MAX_CONCURRENT_SEGMENTS = 4  # Legacy in-process path
 DEFAULT_MAX_PARALLEL_JOBS = 50  # GitHub Actions per-group matrix
 CHAPTERS_PER_GROUP = 2
 PIPER_VOICE = "piper-ngochuyen"
-SUPPORTED_VOICES = {"vi-VN-NamMinhNeural", "vi-VN-HoaiMyNeural", PIPER_VOICE}
+VIENEU_VOICE = "vieneu-ngochuyen"
+SUPPORTED_VOICES = {"vi-VN-NamMinhNeural", "vi-VN-HoaiMyNeural", PIPER_VOICE, VIENEU_VOICE}
 MAX_SEGMENT_CHARACTERS = 5000
 TTS_RETRY_ATTEMPTS = 5
 TTS_RETRY_BASE_DELAY_SECONDS = 3
@@ -328,7 +329,60 @@ def synthesize_piper(text: str, rate: str, output: Path) -> None:
         shutil.copyfile(encoded, output)
 
 
+def synthesize_vieneu(text: str, rate: str, output: Path) -> None:
+    """VieNeu Turbo bilingual synthesis using the official Ngoc Huyen preset."""
+    import shutil
+    import numpy as np
+    import soundfile as sf
+    from vieneu import Vieneu
+
+    speed = 1.0 + int(rate.rstrip("%")) / 100.0
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="sanh-vieneu-") as tmp:
+        root = Path(tmp)
+        tts = Vieneu(mode="v3turbo", backend="onnx", precision="fp32")
+        # Labels include a star and description; the canonical preset ID is exact.
+        selected_voice = "Ngọc Huyền"
+        if selected_voice not in {voice_id for _, voice_id in tts.list_preset_voices()}:
+            raise RuntimeError("Official VieNeu Ngoc Huyen preset missing.")
+        print(f"VieNeu preset: {selected_voice}", flush=True)
+        wav = root / "speech.wav"
+        # Keep foreign names unmodified; VieNeu's bilingual phonemizer handles them.
+        chunks = split_text(unicodedata.normalize("NFC", text), max_chars=900)
+        if not chunks:
+            raise RuntimeError("No spoken text for VieNeu.")
+        with sf.SoundFile(str(wav), mode="w", samplerate=48000,
+                          channels=1, subtype="PCM_16") as stream:
+            for index, chunk in enumerate(chunks, 1):
+                samples = np.asarray(tts.infer(chunk, voice=selected_voice,
+                                               max_chars=256), dtype=np.float32).reshape(-1)
+                if samples.size < 4800 or not np.isfinite(samples).all():
+                    raise RuntimeError(f"VieNeu returned invalid audio in chunk {index}.")
+                peak = float(np.max(np.abs(samples)))
+                if peak < 1e-5:
+                    raise RuntimeError(f"VieNeu returned silent audio in chunk {index}.")
+                if peak > 0.95:
+                    samples *= 0.95 / peak
+                if index > 1:
+                    stream.write(np.zeros(11520, dtype=np.float32))
+                stream.write(samples)
+                print(f"VieNeu chunk {index}/{len(chunks)} complete", flush=True)
+        # atempo preserves pitch; speed is independent of voice identity.
+        encoded = root / "speech.mp3"
+        subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-xerror", "-y",
+             "-i", str(wav), "-af", f"atempo={speed}", "-ac", "1", "-ar", "48000",
+             "-c:a", "libmp3lame", "-b:a", "128k", str(encoded)], check=True,
+        )
+        if not encoded.is_file() or not encoded.stat().st_size:
+            raise RuntimeError("VieNeu MP3 encoding failed.")
+        shutil.copyfile(encoded, output)
+
+
 async def synthesize_chunk(text: str, voice: str, rate: str, output: Path) -> None:
+    if voice == VIENEU_VOICE:
+        await asyncio.to_thread(synthesize_vieneu, text, rate, output)
+        return
     if voice == PIPER_VOICE:
         await asyncio.to_thread(synthesize_piper, text, rate, output)
         return

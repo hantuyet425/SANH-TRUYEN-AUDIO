@@ -72,3 +72,7 @@ python -m pip install -r requirements.txt
 ## Ngọc Huyền (Piper)
 
 The client can send `"voice": "piper-ngochuyen"` with the existing numeric `rate` field (e.g. 1.15). The workflow installs Piper 1.3.0 only for this voice, downloads the `ngochuyennew` ONNX model and config from [nmh19xx/mhtools-piper-voices](https://huggingface.co/nmh19xx/mhtools-piper-voices) (repository declares Apache-2.0), verifies the SHA-256 hashes against the supplied files, and caches the model. Each two-chapter group is synthesized on CPU and encoded as mono 22.05 kHz MP3, 128 kbps. The existing final artifact protocol is unchanged. Piper runs as a separate GPL-3.0-or-later program. The client must explicitly send this voice ID to use cloud synthesis. Respect GitHub Actions usage policies and only submit text you are authorized to process and disclose.
+
+## Experimental Ngọc Huyền VieNeu Cloud
+
+The voice ID `vieneu-ngochuyen` uses VieNeu-TTS v3 Turbo 3.8.3 (ONNX CPU, FP32), selecting only the official built-in Ngọc Huyền preset, without a Piper reference or voice cloning. This is the native VieNeu voice and may sound different from Piper. English/Vietnamese code-switching is supported; arbitrary fantasy names may still be mispronounced. The worker preserves chapter grouping, writes 48 kHz mono MP3 at 128 kbps, and applies FFmpeg atempo for reading speed. Other voices remain unchanged. CPU throughput and similarity require actual listening and benchmarking before production use.
