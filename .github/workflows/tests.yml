@@ -54,5 +54,24 @@ jobs:
               import subprocess
               duration = subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", str(root / "result" / "au1.mp3")], text=True)
               assert float(duration) > 1
+              # Check for sustained high-energy white noise, not just a playable file.
+              import numpy as np, shutil
+              raw = subprocess.check_output(["ffmpeg", "-v", "error", "-xerror", "-i", str(root / "result" / "au1.mp3"), "-f", "f32le", "-ac", "1", "-ar", "22050", "-"])
+              audio = np.frombuffer(raw, dtype="<f4")
+              frame_size = 4410
+              frames = audio[:len(audio) // frame_size * frame_size].reshape(-1, frame_size)
+              assert len(frames) > 0
+              rms = np.sqrt(np.mean(frames ** 2, axis=1))
+              zcr = np.mean(np.diff(np.signbit(frames), axis=1), axis=1)
+              noise_ratio = float(np.mean((rms > 0.20) & (zcr > 0.35)))
+              print("High-energy noise frame ratio:", noise_ratio)
+              assert noise_ratio < 0.10, "Potential Piper PCM corruption"
+              shutil.copyfile(root / "result" / "au1.mp3", "piper-test.mp3")
               print("Piper smoke test passed:", duration)
           PY
+      - name: Upload listening sample
+        uses: actions/upload-artifact@v4
+        with:
+          name: piper-listening-test
+          path: piper-test.mp3
+          retention-days: 1
