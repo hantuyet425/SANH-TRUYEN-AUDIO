@@ -3,10 +3,10 @@
 Public GitHub Actions worker for the SẢNH TRUYỆN Windows desktop app.
 
 - Receives a plain UTF-8 JSON job payload from a temporary branch.
-- Creates exactly one audio job and one MP3 file per detected story chapter; chapters are not split into separate 5,000-character jobs.
+- Creates one audio job and MP3 per group of up to two consecutive chapters.
 - Combines any introductory narration before the first chapter with that first chapter, so the job count matches the number of chapters.
-- Sends each whole chapter to Vietnamese Edge TTS in one synthesis stream. Edge TTS handles its own protocol-sized text messages inside that stream; SẢNH TRUYỆN does not create extra MP3 files for those internal messages.
-- Creates one visible GitHub Actions matrix job per chapter, named `TTS 001/015`, `TTS 002/015`, and so on.
+- Sends each group to Vietnamese Edge TTS in one synthesis stream, or to Piper for Ngọc Huyền. Edge TTS handles its own protocol-sized text messages inside that stream; SẢNH TRUYỆN does not create extra MP3 files for those internal messages.
+- Creates one visible GitHub Actions matrix job per chapter group, named `TTS 001/015`, `TTS 002/015`, and so on.
 - Uploads one chapter MP3 per job, then merges all chapter files in source order with FFmpeg into exactly one final `auN.mp3` file (`au1.mp3`, `au2.mp3`, `au3.mp3`, ...).
 - Publishes `auN.mp3` and `manifest.json` as the final artifact named `auN`.
 - Deletes the temporary input branch after the workflow.
@@ -49,7 +49,7 @@ The file is plain UTF-8 JSON:
 }
 ```
 
-The app dispatches `.github/workflows/generate-audio-mp3.yml` on `main`, passing `job_id` and `payload_branch`. The preparation job creates one matrix entry per detected chapter. Each matrix job downloads the payload, synthesizes one whole chapter into a single MP3, and uploads a file such as `tts 001-015.mp3`. The workflow requests up to 50 chapter jobs at once, subject to GitHub runner and account concurrency limits. The merge job downloads all chapter artifacts, validates that every expected chapter exists exactly once, and concatenates them in source order.
+The app dispatches `.github/workflows/generate-audio-mp3.yml` on `main`, passing `job_id` and `payload_branch`. The preparation job creates one matrix entry per group of up to two consecutive chapters. Each matrix job downloads the payload, synthesizes one whole chapter into a single MP3, and uploads a file such as `tts 001-015.mp3`. The workflow requests up to 50 chapter jobs at once, subject to GitHub runner and account concurrency limits. The merge job downloads all chapter artifacts, validates that every expected chapter exists exactly once, and concatenates them in source order.
 
 The final artifact is named `auN` and contains the ordinary files `auN.mp3` and `manifest.json`; the desktop app downloads the artifact ZIP and saves the MP3 locally as `au1.mp3`, `au2.mp3`, and so on.
 
@@ -68,3 +68,7 @@ python -m pip install -r requirements.txt
 ```
 
 `worker/run_job.py` runs inside GitHub Actions and needs `ffmpeg` for audiobook merging. GitHub Actions packages artifacts as ZIP downloads; the files inside those ZIPs are plain `.mp3` files.
+
+## Ngọc Huyền (Piper)
+
+The client can send `"voice": "piper-ngochuyen"` with the existing numeric `rate` field (e.g. 1.15). The workflow installs Piper 1.3.0 only for this voice, downloads the `ngochuyennew` ONNX model and config from [nmh19xx/mhtools-piper-voices](https://huggingface.co/nmh19xx/mhtools-piper-voices) (repository declares Apache-2.0), verifies the SHA-256 hashes against the supplied files, and caches the model. Each two-chapter group is synthesized on CPU and encoded as mono 22.05 kHz MP3, 128 kbps. The existing final artifact protocol is unchanged. Piper runs as a separate GPL-3.0-or-later program. The client must explicitly send this voice ID to use cloud synthesis. Respect GitHub Actions usage policies and only submit text you are authorized to process and disclose.
