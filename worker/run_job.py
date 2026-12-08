@@ -16,6 +16,8 @@ import edge_tts
 MAX_CONCURRENT_SEGMENTS = 4  # Legacy in-process path
 DEFAULT_MAX_PARALLEL_JOBS = 50  # GitHub Actions per-group matrix
 CHAPTERS_PER_GROUP = 2
+PIPER_VOICE = "piper-ngochuyen"
+SUPPORTED_VOICES = {"vi-VN-NamMinhNeural", "vi-VN-HoaiMyNeural", PIPER_VOICE}
 MAX_SEGMENT_CHARACTERS = 5000
 TTS_RETRY_ATTEMPTS = 5
 TTS_RETRY_BASE_DELAY_SECONDS = 3
@@ -247,7 +249,43 @@ def rate_string(rate: float) -> str:
     return f"{delta:+d}%"
 
 
+def synthesize_piper(text: str, rate: str, output: Path) -> None:
+    """Run Piper in a separate process, loading its model once per group."""
+    model = Path(os.environ.get("PIPER_MODEL_PATH", "models/ngochuyennew.onnx"))
+    if not model.is_file() or not Path(str(model) + ".json").is_file():
+        raise RuntimeError("Piper model/config missing; provision the verified model first.")
+    speed = 1.0 + int(rate.rstrip("%")) / 100.0
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="sanh-piper-") as tmp:
+        root = Path(tmp)
+        source = root / "text.txt"
+        source.write_text(text, encoding="utf-8")
+        wav = root / "speech.wav"
+        import sys
+        subprocess.run(
+            [sys.executable, "-m", "piper", "--model", str(model.resolve()),
+             "--output_file", str(wav), "--length_scale", str(1.0 / speed)],
+            input=text, text=True, encoding="utf-8", check=True,
+        )
+        if not wav.is_file() or wav.stat().st_size <= 44:
+            raise RuntimeError("Piper returned no audio.")
+        encoded = root / "speech.mp3"
+        subprocess.run(
+            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
+             "-i", str(wav), "-ac", "1", "-ar", "22050",
+             "-c:a", "libmp3lame", "-b:a", "128k", str(encoded)],
+            check=True,
+        )
+        if not encoded.is_file() or encoded.stat().st_size == 0:
+            raise RuntimeError("Piper MP3 encoding failed.")
+        import shutil
+        shutil.copyfile(encoded, output)
+
+
 async def synthesize_chunk(text: str, voice: str, rate: str, output: Path) -> None:
+    if voice == PIPER_VOICE:
+        await asyncio.to_thread(synthesize_piper, text, rate, output)
+        return
     last_error: Exception | None = None
     for attempt in range(TTS_RETRY_ATTEMPTS):
         try:
@@ -329,7 +367,7 @@ async def create_audio(
     text = payload["text"]
     voice = str(payload.get("voice") or "vi-VN-NamMinhNeural")
     rate = rate_string(float(payload.get("rate", 1.0)))
-    if voice not in {"vi-VN-NamMinhNeural", "vi-VN-HoaiMyNeural"}:
+    if voice not in SUPPORTED_VOICES:
         raise RuntimeError("Unsupported Vietnamese voice selected.")
 
     chapter_manifest, segment_texts = build_audio_plan(text, max_chars=max_chars)
@@ -387,7 +425,7 @@ async def create_audio_shard(
 
     voice = str(payload.get("voice") or "vi-VN-NamMinhNeural")
     rate = rate_string(float(payload.get("rate", 1.0)))
-    if voice not in {"vi-VN-NamMinhNeural", "vi-VN-HoaiMyNeural"}:
+    if voice not in SUPPORTED_VOICES:
         raise RuntimeError("Unsupported Vietnamese voice selected.")
     chapters, segment_texts = build_audio_plan(payload["text"])
     assigned = [
@@ -442,7 +480,7 @@ async def create_audio_segment(
     """Synthesize up to two consecutive whole chapters as one ordinary MP3."""
     voice = str(payload.get("voice") or "vi-VN-NamMinhNeural")
     rate = rate_string(float(payload.get("rate", 1.0)))
-    if voice not in {"vi-VN-NamMinhNeural", "vi-VN-HoaiMyNeural"}:
+    if voice not in SUPPORTED_VOICES:
         raise RuntimeError("Unsupported Vietnamese voice selected.")
 
     _chapters, chapter_texts = build_group_audio_plan(payload["text"])
@@ -472,7 +510,7 @@ def merge_audio_segments(
     """Merge one MP3 per chapter group into one ordered auN.mp3 audiobook."""
     voice = str(payload.get("voice") or "vi-VN-NamMinhNeural")
     rate = rate_string(float(payload.get("rate", 1.0)))
-    if voice not in {"vi-VN-NamMinhNeural", "vi-VN-HoaiMyNeural"}:
+    if voice not in SUPPORTED_VOICES:
         raise RuntimeError("Unsupported Vietnamese voice selected.")
     if max_parallel not in {1, 2, 3, 4, 6, 8, 10, 20, 30, 50}:
         raise RuntimeError("max_parallel must be one of: 1, 2, 3, 4, 6, 8, 10, 20, 30, 50.")
