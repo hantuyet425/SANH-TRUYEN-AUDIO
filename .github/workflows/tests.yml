@@ -94,6 +94,7 @@ jobs:
           with tempfile.TemporaryDirectory() as tmp:
               root = Path(tmp)
               asyncio.run(create_audio_segment(payload, root / "segments", 1))
+              asyncio.run(create_audio_segment(payload, root / "segments", 2))
               merge_audio_segments(payload, root / "segments", root / "result")
               mp3 = root / "result" / "au1.mp3"
               raw = subprocess.check_output(["ffmpeg", "-v", "error", "-xerror", "-i", str(mp3), "-f", "f32le", "-ac", "1", "-ar", "22050", "-"])

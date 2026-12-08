@@ -212,6 +212,41 @@ class AudioWorkerTests(unittest.TestCase):
         self.assertEqual([c["first_segment"] for c in chapters], [1, 1, 2])
         self.assertEqual([c["last_segment"] for c in chapters], [1, 1, 2])
 
+    def test_vieneu_one_chapter_plan_synthesis_and_merge(self):
+        source = "Chương 1: Đầu\nNỘI_DUNG_1\n\nChương 2: Sau\nNỘI_DUNG_2"
+        payload = {"text": source, "voice": "vieneu-ngochuyen", "rate": 1.15}
+        size = run_job.chapters_per_group_for_voice(payload["voice"])
+        self.assertEqual(size, 1)
+        self.assertEqual(run_job.chapters_per_group_for_voice("piper-ngochuyen"), 2)
+        self.assertEqual(run_job.chapters_per_group_for_voice("vi-VN-NamMinhNeural"), 2)
+        self.assertEqual(len(build_segment_matrix(source, size)["include"]), 2)
+        expected = ["Chương 1: Đầu. NỘI_DUNG_1", "Chương 2: Sau. NỘI_DUNG_2"]
+
+        async def fake_synthesize(text, voice, rate, destination):
+            self.assertEqual(voice, "vieneu-ngochuyen")
+            self.assertEqual(rate, "+15%")
+            destination.write_bytes(text.encode("utf-8"))
+
+        def fake_merge(parts, output, work_dir):
+            output.write_bytes(b"|".join(path.read_bytes() for path in parts))
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            summary = write_segment_matrix_outputs(source, root / "matrix.txt", size)
+            self.assertEqual(summary["segment_count"], 2)
+            segments = root / "segments"
+            with patch.object(run_job, "synthesize_chunk", side_effect=fake_synthesize):
+                for index in (2, 1):
+                    asyncio.run(create_audio_segment(payload, segments, index))
+            self.assertEqual((segments / "tts 001-002.mp3").read_text(encoding="utf-8"), expected[0])
+            self.assertEqual((segments / "tts 002-002.mp3").read_text(encoding="utf-8"), expected[1])
+            with patch.object(run_job, "merge_mp3", side_effect=fake_merge):
+                merge_audio_segments(payload, segments, root / "result")
+            self.assertEqual((root / "result" / "au1.mp3").read_text(encoding="utf-8"), "|".join(expected))
+            manifest = json.loads((root / "result" / "manifest.json").read_text(encoding="utf-8"))
+            self.assertEqual(manifest["chapters_per_group"], 1)
+            self.assertEqual([c["first_segment"] for c in manifest["chapters"]], [1, 2])
+
     def test_matrix_handles_416_chapters_and_512_chapter_limit(self):
         def source(count):
             return "\n\n".join(

@@ -194,27 +194,33 @@ def build_chapter_audio_plan(
     return chapter_manifest, segment_texts
 
 
-def build_group_audio_plan(text: str) -> tuple[list[dict[str, Any]], list[str]]:
+def chapters_per_group_for_voice(voice: str) -> int:
+    return 1 if voice == VIENEU_VOICE else CHAPTERS_PER_GROUP
+
+
+def build_group_audio_plan(text: str, chapters_per_group: int = CHAPTERS_PER_GROUP) -> tuple[list[dict[str, Any]], list[str]]:
     """Group consecutive chapters into one spoken segment, retaining chapter metadata."""
+    if chapters_per_group < 1:
+        raise ValueError("chapters_per_group must be positive.")
     chapters, chapter_texts = build_chapter_audio_plan(text)
     groups = [
-        "\n\n".join(chapter_texts[start:start + CHAPTERS_PER_GROUP])
-        for start in range(0, len(chapter_texts), CHAPTERS_PER_GROUP)
+        "\n\n".join(chapter_texts[start:start + chapters_per_group])
+        for start in range(0, len(chapter_texts), chapters_per_group)
     ]
     for index, chapter in enumerate(chapters):
-        group_index = index // CHAPTERS_PER_GROUP + 1
+        group_index = index // chapters_per_group + 1
         chapter["first_segment"] = group_index
         chapter["last_segment"] = group_index
     return chapters, groups
 
 
-def build_segment_matrix(text: str) -> dict[str, Any]:
-    """Build one visible GitHub Actions matrix job for up to two consecutive chapters."""
-    chapters, segments = build_group_audio_plan(text)
+def build_segment_matrix(text: str, chapters_per_group: int = CHAPTERS_PER_GROUP) -> dict[str, Any]:
+    """Build one visible GitHub Actions matrix job for each chapter group."""
+    chapters, segments = build_group_audio_plan(text, chapters_per_group)
     if len(segments) > 256:
         raise RuntimeError(
             f"This story contains {len(chapters)} chapters, requiring {len(segments)} groups "
-            f"of up to {CHAPTERS_PER_GROUP} chapters. GitHub Actions supports at most "
+            f"of up to {chapters_per_group} chapters. GitHub Actions supports at most "
             "256 matrix jobs per workflow run. Split the book into smaller input files."
         )
     return {
@@ -228,8 +234,9 @@ def build_segment_matrix(text: str) -> dict[str, Any]:
 def write_segment_matrix_outputs(
     text: str,
     github_output: str | Path | None,
+    chapters_per_group: int = CHAPTERS_PER_GROUP,
 ) -> dict[str, Any]:
-    matrix = build_segment_matrix(text)
+    matrix = build_segment_matrix(text, chapters_per_group)
     result = {
         "segment_count": len(matrix["include"]),
         "segment_matrix": matrix,
@@ -577,13 +584,13 @@ async def create_audio_segment(
     output_dir: Path,
     segment_index: int,
 ) -> dict[str, Any]:
-    """Synthesize up to two consecutive whole chapters as one ordinary MP3."""
+    """Synthesize one voice-specific chapter group as one ordinary MP3."""
     voice = str(payload.get("voice") or "vi-VN-NamMinhNeural")
     rate = rate_string(float(payload.get("rate", 1.0)))
     if voice not in SUPPORTED_VOICES:
         raise RuntimeError("Unsupported Vietnamese voice selected.")
 
-    _chapters, chapter_texts = build_group_audio_plan(payload["text"])
+    _chapters, chapter_texts = build_group_audio_plan(payload["text"], chapters_per_group_for_voice(voice))
     if segment_index < 1 or segment_index > len(chapter_texts):
         raise RuntimeError(
             f"Group index {segment_index} is outside 1..{len(chapter_texts)}."
@@ -617,7 +624,7 @@ def merge_audio_segments(
     if not re.fullmatch(r"au[1-9][0-9]*\.mp3", output_name):
         raise RuntimeError("output_name must use the au1.mp3, au2.mp3, ... naming format.")
 
-    chapter_manifest, chapter_texts = build_group_audio_plan(payload["text"])
+    chapter_manifest, chapter_texts = build_group_audio_plan(payload["text"], chapters_per_group_for_voice(voice))
     expected_indices = list(range(1, len(chapter_texts) + 1))
     actual_files = {
         path.name for path in segments_dir.glob("tts *.mp3") if path.is_file()
@@ -653,7 +660,7 @@ def merge_audio_segments(
         "parallel_chapters": max_parallel,  # Legacy metadata key
         "parallel_groups": max_parallel,
         "segments_per_chapter": 1,  # Each chapter belongs to one (possibly shared) segment
-        "chapters_per_group": CHAPTERS_PER_GROUP,
+        "chapters_per_group": chapters_per_group_for_voice(voice),
         "total_chapters": len(chapter_manifest),
         "total_segments": len(chapter_texts),
         "chapters": chapter_manifest,
@@ -790,10 +797,11 @@ def main() -> None:
 
     if args.prepare_matrix:
         output_path = os.environ.get("GITHUB_OUTPUT")
-        summary = write_segment_matrix_outputs(payload["text"], output_path)
+        group_size = chapters_per_group_for_voice(str(payload.get("voice") or "vi-VN-NamMinhNeural"))
+        summary = write_segment_matrix_outputs(payload["text"], output_path, group_size)
         print(
             f"Prepared {summary['segment_count']} visible TTS group job(s) "
-            f"(up to {CHAPTERS_PER_GROUP} chapters per MP3)."
+            f"(up to {group_size} chapters per MP3)."
         )
         return
 
