@@ -73,9 +73,13 @@ python -m pip install -r requirements.txt
 
 The client can send `"voice": "piper-ngochuyen"` with the existing numeric `rate` field (e.g. 1.15). The workflow installs Piper 1.3.0 only for this voice, downloads the `ngochuyennew` ONNX model and config from [nmh19xx/mhtools-piper-voices](https://huggingface.co/nmh19xx/mhtools-piper-voices) (repository declares Apache-2.0), verifies the SHA-256 hashes against the supplied files, and caches the model. Each two-chapter group is synthesized on CPU and encoded as mono 22.05 kHz MP3, 128 kbps. The existing final artifact protocol is unchanged. Piper runs as a separate GPL-3.0-or-later program. The client must explicitly send this voice ID to use cloud synthesis. Respect GitHub Actions usage policies and only submit text you are authorized to process and disclose.
 
-## Experimental Ngọc Huyền VieNeu Cloud
+## Ngọc Huyền VieNeu mới
 
-The voice ID `vieneu-ngochuyen` uses VieNeu-TTS v3 Turbo 3.8.3 (ONNX CPU, FP32), selecting only the official built-in Ngọc Huyền preset, without a Piper reference or voice cloning. This is the native VieNeu voice and may sound different from Piper. English/Vietnamese code-switching is supported; arbitrary fantasy names may still be mispronounced. The worker preserves chapter grouping, writes 48 kHz mono MP3 at 128 kbps, and applies FFmpeg atempo for reading speed. Other voices remain unchanged. CPU throughput and similarity require actual listening and benchmarking before production use.
+Select **Ngọc Huyền VieNeu mới** in the desktop app. The voice ID is `vieneu-ngochuyen-v2`. It replaces the retired `vieneu-ngochuyen` built-in preset path with a freshly enrolled voice in `voices/ngoc-huyen-v2.vieneu.json`, derived from the user's supplied 30.08-second WAV recording. The enrollment uses a 6.9-second excerpt between pauses (12.4–19.3 seconds). The user approved publishing voice presets in this repository.
+
+Both VieNeu voices use version **3.8.7**, ONNX CPU FP32, with explicit speaker embeddings and reference codes. No name-based built-in speaker lookup or fallback to a different voice is used. Foreign names are kept intact, native punctuation handling is retained, and the app initially selects 1.0x speed for either VieNeu voice. A bad preset stops the job before matrix synthesis.
+
+**Ngọc Huyền Cloud (`piper-ngochuyen`) remains the existing Piper voice.** Its model, checksum verification, synthesis settings, and routing are unchanged.
 
 ## Giọng riêng VieNeu Cloud
 
@@ -84,4 +88,3 @@ Select **Giọng riêng VieNeu** in the updated Windows app. It sends `"voice": 
 This voice uses VieNeu v3 Turbo **3.8.7**, ONNX CPU FP32, with the enrolled speaker embedding and reference codes in `voices/giong-rieng.vieneu.json`. The user explicitly approved publishing this voice preset in this public repository. The preset is reusable without the original reference recording and requires no Actions Secret. A missing or invalid preset stops the job instead of falling back to a different speaker. Native Vietnamese/English phonemization and punctuation handling are retained; unusual names still need listening checks.
 
 The **Custom VieNeu voice check** workflow validates the preset and synthesizes a two-chapter listening sample after relevant changes. Download the `giong-rieng-cloud-listening-test` artifact to hear it.
-

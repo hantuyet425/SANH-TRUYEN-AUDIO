@@ -137,7 +137,7 @@ jobs:
               payload = json.load(f)
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
               f.write("piper=" + str(payload.get("voice") == "piper-ngochuyen").lower() + "\n")
-              f.write("vieneu=" + str(payload.get("voice") == "vieneu-ngochuyen").lower() + "\n")
+              f.write("vieneu=" + str(payload.get("voice") == "vieneu-ngochuyen-v2").lower() + "\n")
               f.write("custom_vieneu=" + str(payload.get("voice") == "vieneu-giong-rieng").lower() + "\n")
           PY
 
@@ -175,14 +175,10 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/huggingface/hub
-          key: vieneu-turbo-${{ steps.voice.outputs.custom_vieneu == 'true' && '3.8.7' || '3.8.3' }}-fp32-linux-v1
+          key: vieneu-turbo-3.8.7-fp32-linux-v1
 
       - name: Install VieNeu Turbo CPU
-        if: steps.voice.outputs.vieneu == 'true'
-        run: python -m pip install --disable-pip-version-check vieneu==3.8.3
-
-      - name: Install VieNeu for enrolled voice
-        if: steps.voice.outputs.custom_vieneu == 'true'
+        if: steps.voice.outputs.vieneu == 'true' || steps.voice.outputs.custom_vieneu == 'true'
         run: python -m pip install --disable-pip-version-check vieneu==3.8.7
 
       - name: Synthesize up to two chapters into one MP3

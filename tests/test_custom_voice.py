@@ -47,11 +47,21 @@ class CustomVoiceTests(unittest.TestCase):
             asyncio.run(run_job.synthesize_chunk('Sherlock Holmes. Xin chào!', run_job.CUSTOM_VIENEU_VOICE, '+0%', out))
         synthesize.assert_called_once_with('Sherlock Holmes. Xin chào!', '+0%', out, custom_voice=True)
 
-    def test_original_vieneu_voice_keeps_builtin_backend(self):
+    def test_new_ngoc_huyen_routes_to_replacement_backend(self):
         out = Path('test.mp3')
         with patch.object(run_job, 'synthesize_vieneu') as synthesize:
             asyncio.run(run_job.synthesize_chunk('Xin chào.', run_job.VIENEU_VOICE, '+15%', out))
         synthesize.assert_called_once_with('Xin chào.', '+15%', out)
+
+    def test_replacement_preset_is_valid(self):
+        voice = run_job.load_custom_vieneu_voice(run_job.NGOC_HUYEN_VIENEU_PRESET)
+        self.assertEqual(len(voice['speaker_emb']), 192)
+        self.assertTrue(all(len(row) == 16 for row in voice['codes']))
+
+    def test_old_vieneu_id_is_removed_and_piper_id_is_retained(self):
+        self.assertNotIn('vieneu-ngochuyen', run_job.SUPPORTED_VOICES)
+        self.assertIn('vieneu-ngochuyen-v2', run_job.SUPPORTED_VOICES)
+        self.assertIn('piper-ngochuyen', run_job.SUPPORTED_VOICES)
 
     def test_invalid_preset_stops_before_loading_tts(self):
         with patch.object(run_job, 'load_custom_vieneu_voice', side_effect=RuntimeError('bad preset')):
