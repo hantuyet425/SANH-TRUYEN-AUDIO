@@ -1,0 +1,70 @@
+name: Custom VieNeu voice check
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'voices/**'
+      - 'worker/**'
+      - 'tests/test_custom_voice.py'
+      - '.github/workflows/custom-voice-check.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  custom-voice:
+    name: Generate and validate custom voice
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Install dependencies
+        run: |
+          python -m pip install --disable-pip-version-check -r requirements.txt vieneu==3.8.7
+          command -v ffmpeg >/dev/null || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - name: Run tests
+        run: python -m unittest discover -s tests -v
+      - name: Cache ONNX models
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface/hub
+          key: vieneu-turbo-3.8.7-fp32-linux-v1
+      - name: Generate two chapters with the enrolled voice
+        run: |
+          python - <<'PY'
+          import asyncio, json, shutil, subprocess, tempfile
+          from pathlib import Path
+          import numpy as np
+          from worker.run_job import CUSTOM_VIENEU_VOICE, create_audio_segment, merge_audio_segments
+          text = 'Chương 1: Khởi hành\nTrời đã tối. Con thuyền nhỏ lặng lẽ trôi giữa màn sương.\n\nChương 2: Cuộc gặp\nSherlock Holmes vừa trở về từ London. Ngày mai, Elizabeth sẽ đến New York.'
+          payload = {'voice': CUSTOM_VIENEU_VOICE, 'rate': 1.0, 'text': text}
+          with tempfile.TemporaryDirectory() as tmp:
+              root = Path(tmp)
+              asyncio.run(create_audio_segment(payload, root / 'segments', 1))
+              merge_audio_segments(payload, root / 'segments', root / 'result')
+              audio = root / 'result' / 'au1.mp3'
+              raw = subprocess.check_output(['ffmpeg', '-v', 'error', '-xerror', '-i', str(audio), '-f', 'f32le', '-ac', '1', '-ar', '48000', '-'])
+              samples = np.frombuffer(raw, dtype='<f4')
+              seconds = len(samples) / 48000
+              assert 5 < seconds < 90, seconds
+              assert np.isfinite(samples).all()
+              assert np.max(np.abs(samples)) > 0.01
+              manifest = json.loads((root / 'result' / 'manifest.json').read_text())
+              assert manifest['voice'] == CUSTOM_VIENEU_VOICE
+              shutil.copyfile(audio, 'giong-rieng-cloud-test.mp3')
+              Path('giong-rieng-cloud-test.txt').write_text(text, encoding='utf-8')
+              print(f'Custom voice synthesis and audiobook merge passed: {seconds:.2f}s')
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: giong-rieng-cloud-listening-test
+          path: |
+            giong-rieng-cloud-test.mp3
+            giong-rieng-cloud-test.txt
+          if-no-files-found: error
+          retention-days: 3

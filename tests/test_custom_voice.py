@@ -1,0 +1,63 @@
+import asyncio
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from worker import run_job
+
+
+class CustomVoiceTests(unittest.TestCase):
+    def test_committed_preset_is_usable(self):
+        voice = run_job.load_custom_vieneu_voice()
+        self.assertEqual(len(voice['speaker_emb']), 192)
+        self.assertTrue(voice['codes'])
+        self.assertTrue(all(len(row) == 16 for row in voice['codes']))
+
+    def test_missing_preset_fails_without_builtin_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaisesRegex(RuntimeError, 'preset'):
+                run_job.load_custom_vieneu_voice(Path(tmp) / 'missing.json')
+
+    def test_rejects_broken_voice_embeddings_and_codes(self):
+        base = json.loads(run_job.CUSTOM_VIENEU_PRESET.read_text(encoding='utf-8'))
+        changes = [
+            ('speaker_emb', [0.0] * 192),
+            ('speaker_emb', [float('nan')] * 192),
+            ('speaker_emb', [0.1] * 191),
+            ('codes', [[1024] * 16]),
+            ('codes', [[1.5] * 16]),
+            ('codes', [[1] * 15]),
+            ('codes', []),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'voice.json'
+            for key, value in changes:
+                with self.subTest(field=key, value=str(value)[:20]):
+                    data = json.loads(json.dumps(base))
+                    data['voice'][key] = value
+                    path.write_text(json.dumps(data), encoding='utf-8')
+                    with self.assertRaises(RuntimeError):
+                        run_job.load_custom_vieneu_voice(path)
+
+    def test_custom_voice_routes_to_enrolled_backend(self):
+        out = Path('test.mp3')
+        with patch.object(run_job, 'synthesize_vieneu') as synthesize:
+            asyncio.run(run_job.synthesize_chunk('Sherlock Holmes. Xin chào!', run_job.CUSTOM_VIENEU_VOICE, '+0%', out))
+        synthesize.assert_called_once_with('Sherlock Holmes. Xin chào!', '+0%', out, custom_voice=True)
+
+    def test_original_vieneu_voice_keeps_builtin_backend(self):
+        out = Path('test.mp3')
+        with patch.object(run_job, 'synthesize_vieneu') as synthesize:
+            asyncio.run(run_job.synthesize_chunk('Xin chào.', run_job.VIENEU_VOICE, '+15%', out))
+        synthesize.assert_called_once_with('Xin chào.', '+15%', out)
+
+    def test_invalid_preset_stops_before_loading_tts(self):
+        with patch.object(run_job, 'load_custom_vieneu_voice', side_effect=RuntimeError('bad preset')):
+            with self.assertRaisesRegex(RuntimeError, 'bad preset'):
+                run_job.synthesize_vieneu('Xin chào.', '+0%', Path('never-created.mp3'), custom_voice=True)
+
+
+if __name__ == '__main__':
+    unittest.main()

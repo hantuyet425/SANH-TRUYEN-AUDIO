@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import os
 import re
 import subprocess
@@ -19,7 +20,9 @@ DEFAULT_MAX_PARALLEL_JOBS = 50  # GitHub Actions per-group matrix
 CHAPTERS_PER_GROUP = 2
 PIPER_VOICE = "piper-ngochuyen"
 VIENEU_VOICE = "vieneu-ngochuyen"
-SUPPORTED_VOICES = {"vi-VN-NamMinhNeural", "vi-VN-HoaiMyNeural", PIPER_VOICE, VIENEU_VOICE}
+CUSTOM_VIENEU_VOICE = "vieneu-giong-rieng"
+CUSTOM_VIENEU_PRESET = Path(__file__).resolve().parents[1] / "voices" / "giong-rieng.vieneu.json"
+SUPPORTED_VOICES = {"vi-VN-NamMinhNeural", "vi-VN-HoaiMyNeural", PIPER_VOICE, VIENEU_VOICE, CUSTOM_VIENEU_VOICE}
 MAX_SEGMENT_CHARACTERS = 5000
 TTS_RETRY_ATTEMPTS = 5
 TTS_RETRY_BASE_DELAY_SECONDS = 3
@@ -329,8 +332,36 @@ def synthesize_piper(text: str, rate: str, output: Path) -> None:
         shutil.copyfile(encoded, output)
 
 
-def synthesize_vieneu(text: str, rate: str, output: Path) -> None:
-    """VieNeu Turbo bilingual synthesis using the official Ngoc Huyen preset."""
+def load_custom_vieneu_voice(path: Path | None = None) -> dict[str, Any]:
+    """Validate the enrolled voice. Never substitute a built-in voice on failure."""
+    path = CUSTOM_VIENEU_PRESET if path is None else Path(path)
+    try:
+        if path.stat().st_size > 48_000:
+            raise ValueError("Preset is too large")
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if data.get("schema_version") != 1 or data.get("engine") != "vieneu-v3turbo":
+            raise ValueError("Unsupported preset format")
+        voice = data["voice"]
+        embedding, codes = voice["speaker_emb"], voice["codes"]
+        if not isinstance(embedding, list) or len(embedding) != 192:
+            raise ValueError("Invalid speaker embedding size")
+        if any(isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) for x in embedding):
+            raise ValueError("Invalid speaker embedding values")
+        if not any(x != 0 for x in embedding):
+            raise ValueError("Empty speaker embedding")
+        if not isinstance(codes, list) or not 1 <= len(codes) <= 400:
+            raise ValueError("Invalid reference code length")
+        if any(not isinstance(row, list) or len(row) != 16 or
+               any(type(x) is not int or not 0 <= x < 1024 for x in row) for row in codes):
+            raise ValueError("Invalid reference codes")
+        return voice
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise RuntimeError("Giọng riêng VieNeu: preset thiếu hoặc không hợp lệ; hãy cập nhật worker.") from exc
+
+
+def synthesize_vieneu(text: str, rate: str, output: Path, *, custom_voice: bool = False) -> None:
+    """Synthesize the selected built-in or enrolled VieNeu voice on CPU."""
+    preset = load_custom_vieneu_voice() if custom_voice else None
     import shutil
     import numpy as np
     import soundfile as sf
@@ -342,10 +373,14 @@ def synthesize_vieneu(text: str, rate: str, output: Path) -> None:
         root = Path(tmp)
         tts = Vieneu(mode="v3turbo", backend="onnx", precision="fp32")
         # Labels include a star and description; the canonical preset ID is exact.
-        selected_voice = "Ngọc Huyền"
-        if selected_voice not in {voice_id for _, voice_id in tts.list_preset_voices()}:
+        selected_voice = "Ngọc Huyền" if preset is None else {
+            **preset,
+            "speaker_emb": np.asarray(preset["speaker_emb"], dtype=np.float32),
+            "codes": np.asarray(preset["codes"], dtype=np.int64),
+        }
+        if preset is None and selected_voice not in {voice_id for _, voice_id in tts.list_preset_voices()}:
             raise RuntimeError("Official VieNeu Ngoc Huyen preset missing.")
-        print(f"VieNeu preset: {selected_voice}", flush=True)
+        print("VieNeu preset: Giọng riêng" if custom_voice else "VieNeu preset: Ngọc Huyền", flush=True)
         wav = root / "speech.wav"
         # Keep foreign names unmodified; VieNeu's bilingual phonemizer handles them.
         chunks = split_text(unicodedata.normalize("NFC", text), max_chars=900)
@@ -354,8 +389,9 @@ def synthesize_vieneu(text: str, rate: str, output: Path) -> None:
         with sf.SoundFile(str(wav), mode="w", samplerate=48000,
                           channels=1, subtype="PCM_16") as stream:
             for index, chunk in enumerate(chunks, 1):
+                options = {"max_chars": 180, "apply_watermark": False} if custom_voice else {"max_chars": 256}
                 samples = np.asarray(tts.infer(chunk, voice=selected_voice,
-                                               max_chars=256), dtype=np.float32).reshape(-1)
+                                               **options), dtype=np.float32).reshape(-1)
                 if samples.size < 4800 or not np.isfinite(samples).all():
                     raise RuntimeError(f"VieNeu returned invalid audio in chunk {index}.")
                 peak = float(np.max(np.abs(samples)))
@@ -380,6 +416,9 @@ def synthesize_vieneu(text: str, rate: str, output: Path) -> None:
 
 
 async def synthesize_chunk(text: str, voice: str, rate: str, output: Path) -> None:
+    if voice == CUSTOM_VIENEU_VOICE:
+        await asyncio.to_thread(synthesize_vieneu, text, rate, output, custom_voice=True)
+        return
     if voice == VIENEU_VOICE:
         await asyncio.to_thread(synthesize_vieneu, text, rate, output)
         return
@@ -789,6 +828,8 @@ def main() -> None:
         raise RuntimeError("Job ID mismatch.")
 
     if args.prepare_matrix:
+        if payload.get("voice") == CUSTOM_VIENEU_VOICE:
+            load_custom_vieneu_voice()
         output_path = os.environ.get("GITHUB_OUTPUT")
         summary = write_segment_matrix_outputs(payload["text"], output_path)
         print(
@@ -842,3 +883,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
