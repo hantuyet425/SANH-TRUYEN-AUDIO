@@ -246,7 +246,7 @@ class AudioWorkerTests(unittest.TestCase):
             destination.write_bytes(("tts:" + text).encode("utf-8"))
         payload = {
             "text": "Chương 1: Đầu\nNỘI_DUNG_1\n\nChương 2: Sau\nNỘI_DUNG_2",
-            "voice": "vi-VN-NamMinhNeural",
+            "voice": run_job.PIPER_VOICE,
             "rate": 1.0,
         }
         with tempfile.TemporaryDirectory() as temporary:
@@ -272,7 +272,7 @@ class AudioWorkerTests(unittest.TestCase):
                 + "\n\nChương 2: Giữa\nNỘI_DUNG_2"
                 + "\n\nChương 3: Cuối\nNỘI_DUNG_3"
             ),
-            "voice": "vi-VN-NamMinhNeural",
+            "voice": run_job.PIPER_VOICE,
             "rate": 1.0,
         }
         with tempfile.TemporaryDirectory() as temporary:
@@ -401,3 +401,4 @@ class AudioWorkerTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

@@ -80,7 +80,7 @@ jobs:
               f.write(result.stdout)
           PY
 
-      - name: Build one matrix entry for every two chapters
+      - name: Build voice-specific chapter groups
         id: plan
         env:
           JOB_ID: ${{ inputs.job_id }}
@@ -182,7 +182,7 @@ jobs:
         if: steps.voice.outputs.vieneu == 'true' || steps.voice.outputs.custom_vieneu == 'true'
         run: python -m pip install --disable-pip-version-check vieneu==3.8.7
 
-      - name: Synthesize up to two chapters into one MP3
+      - name: Synthesize chapter group into one MP3
         env:
           JOB_ID: ${{ inputs.job_id }}
           SEGMENT_INDEX: ${{ matrix.segment_index }}
