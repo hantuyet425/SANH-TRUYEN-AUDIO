@@ -6,12 +6,18 @@ in the same utterance, not separate voices or separately rendered word clips.
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 import re
 import unicodedata
 import wave
+import os
+import tempfile
+
+try:
+    from worker.speech_pauses import SpeechPart as Utterance, plan_speech
+except ModuleNotFoundError:
+    from speech_pauses import SpeechPart as Utterance, plan_speech
 
 _VI_ASCII = re.compile(
     r"(?:ngh|ng|gh|gi|ch|kh|nh|ph|th|tr|qu|[bcdghklmnpqrstvx])?"
@@ -22,15 +28,19 @@ _ACRONYMS = frozenset('HP MP XP EXP CPU GPU USB AI NPC RPG VIP PDF TXT TV DNA AD
 # Names which overlap valid unaccented Vietnamese syllables. Match their
 # capitalized spelling only, so normal words such as 'tom' are not changed.
 _AMBIGUOUS_NAMES = frozenset('Tom Tim Ben Sam Dan Ken Kim Bob Bill Max'.split())
-_ABBREVIATIONS = frozenset('mr mrs ms dr prof sr jr st vs etc'.split())
-_PAUSES = {',': 0.16, ';': 0.22, ':': 0.22, '.': 0.34, '!': 0.34, '?': 0.34}
+SOFT_PROFILE = "piper-soft-v1"
+SOFT_NOISE_SCALE = 0.5
+SOFT_NOISE_W_SCALE = 0.5
 
 
-@dataclass(frozen=True)
-class Utterance:
-    text: str
-    punctuation: str
-    pause: float
+def mp3_filter(speed: float) -> str:
+    """The exact gentle EQ/limiter recipe accepted in listening sample #1."""
+    if not 0.5 <= speed <= 2.0:
+        raise ValueError('Speed must be between 0.5 and 2.0.')
+    return (f'atempo={speed:g},highpass=f=65,'
+            'equalizer=f=3600:t=q:w=1:g=-1.8,'
+            'equalizer=f=6500:t=q:w=1:g=-1.2,'
+            'alimiter=limit=0.88:level=0')
 
 
 def normalize_text(text: str) -> str:
@@ -50,53 +60,13 @@ def normalize_text(text: str) -> str:
     text = re.sub(r'[→⇒]', ' thành ', text)
     text = re.sub(r'(?:\.{2,}|…+)', '.', text)
     text = re.sub(r'[~～*#_•◆★☆|`\\]', ' ', text)
-    # A wrapped line or repeated space is not a sentence boundary.
-    return ' '.join(text.split())
+    # Horizontal spaces are silent; explicit line breaks are sentence pauses.
+    text = text.replace('\r\n', '\n').replace('\r', '\n')
+    return '\n'.join(' '.join(line.split()) for line in text.split('\n')).strip()
 
 
-def _boundary(text: str, index: int) -> bool:
-    mark = text[index]
-    if mark in '.,' and index and index + 1 < len(text) and text[index-1].isdigit() and text[index+1].isdigit():
-        return False
-    if mark == '.':
-        word = re.search(r'(?<!\w)([A-Za-z]+)$', text[:index])
-        if word and (word.group(1).lower() in _ABBREVIATIONS or len(word.group(1)) == 1):
-            return False
-    return True
-
-
-def speech_plan(text: str, limit: int = 360) -> list[Utterance]:
-    if limit < 32:
-        raise ValueError('Utterance limit must be at least 32 characters.')
-    text = normalize_text(text)
-    result = []
-
-    def append(phrase: str, punctuation: str):
-        phrase = phrase.strip()
-        while len(phrase) > limit:
-            cut = phrase.rfind(' ', limit // 2, limit + 1)
-            if cut < 0:
-                cut = limit
-            part, phrase = phrase[:cut].strip(), phrase[cut:].strip()
-            if any(c.isalnum() for c in part):
-                # Exceptional unpunctuated prose: no sentence-like break.
-                result.append(Utterance(part, '', 0.025))
-        if any(c.isalnum() for c in phrase):
-            result.append(Utterance(phrase, punctuation, _PAUSES.get(punctuation, 0.025)))
-        elif punctuation and result:
-            previous = result[-1]
-            if _PAUSES[punctuation] > previous.pause:
-                result[-1] = Utterance(previous.text, punctuation, _PAUSES[punctuation])
-
-    start = 0
-    for i, char in enumerate(text):
-        if char in _PAUSES and _boundary(text, i):
-            append(text[start:i], char)
-            start = i + 1
-    append(text[start:], '')
-    if not result:
-        raise RuntimeError('Piper input contains no readable text.')
-    return result
+def speech_plan(text: str, limit: int = 256) -> list[Utterance]:
+    return plan_speech(normalize_text(text), limit=limit)
 
 
 def is_foreign(word: str) -> bool:
@@ -162,7 +132,8 @@ def tidy_pcm(samples, sample_rate: int):
     rms = np.sqrt(np.mean(padded * padded, axis=1))
     peak = np.max(np.abs(padded), axis=1)
     quiet = (rms < 0.0015) & (peak < 0.006)
-    active = np.flatnonzero(~quiet)
+    edge_active = np.mean(np.abs(padded), axis=1) > 10 ** (-52 / 20)
+    active = np.flatnonzero(edge_active)
     if not active.size:
         raise RuntimeError('Piper produced silent PCM.')
     first = max(0, int(active[0]) * size - round(0.015 * sample_rate))
@@ -184,49 +155,95 @@ def tidy_pcm(samples, sample_rate: int):
     if peak_value > 0.98:
         cleaned *= 0.98 / peak_value
     # Small boundary fade avoids clicks at a cut or a zero-filled pause.
-    fade = min(round(0.004 * sample_rate), len(cleaned) // 2)
+    fade = min(int(0.003 * sample_rate), len(cleaned) // 2)
     if fade:
-        cleaned[:fade] *= np.linspace(0, 1, fade)
-        cleaned[-fade:] *= np.linspace(1, 0, fade)
+        ramp = (0.5 - 0.5 * np.cos(np.linspace(0, np.pi, fade))).astype(np.float32)
+        cleaned[:fade] *= ramp
+        cleaned[-fade:] *= ramp[::-1]
     return cleaned, repaired
 
 
+def level_wav(path: Path, gain: float) -> None:
+    """Apply the accepted clip's global level with bounded memory for long books."""
+    import numpy as np
+    handle = tempfile.NamedTemporaryFile(prefix='.piper-level-', suffix='.wav', dir=path.parent, delete=False)
+    pending = Path(handle.name)
+    handle.close()
+    try:
+        with wave.open(str(path), 'rb') as source, wave.open(str(pending), 'wb') as target:
+            target.setparams(source.getparams())
+            while True:
+                block = source.readframes(32768)
+                if not block:
+                    break
+                values = np.frombuffer(block, dtype='<i2').astype(np.float32) * gain
+                target.writeframes(np.clip(values, -32767, 32767).astype('<i2').tobytes())
+        os.replace(pending, path)
+    finally:
+        pending.unlink(missing_ok=True)
+
+
 def render_wav(model: Path, text: str, output: Path, speed: float = 1.0) -> dict:
+    """Render at the model's natural pace; playback speed/EQ are applied at encode.
+
+    This is the approved #1 Piper recipe: native Vietnamese phonemes, 0.5/0.5
+    generator noise, no sentence-by-sentence loudness boost, and global level.
+    Existing mixed English pronunciation is used only for foreign-name phrases.
+    """
     import numpy as np
     from piper import PiperVoice
     from piper.config import SynthesisConfig
     from piper.phonemize_espeak import EspeakPhonemizer
-    if not 0.5 <= speed <= 2.0:
-        raise ValueError('Speed must be between 0.5 and 2.0.')
+    mp3_filter(speed)  # validate before loading a model
     plan = speech_plan(text)
     voice = PiperVoice.load(str(model))
     g2p = MixedPhonemizer(EspeakPhonemizer(voice.espeak_data_dir), voice.config.phoneme_id_map)
-    config = SynthesisConfig(length_scale=1.0 / speed)
+    config = SynthesisConfig(length_scale=1.0, noise_scale=SOFT_NOISE_SCALE,
+                             noise_w_scale=SOFT_NOISE_W_SCALE, normalize_audio=False)
     output.parent.mkdir(parents=True, exist_ok=True)
     utterances, repaired, total = [], 0, 0
+    active_squares, active_count, peak = 0.0, 0, 0.0
     with wave.open(str(output), 'wb') as stream:
         stream.setnchannels(1)
         stream.setsampwidth(2)
         stream.setframerate(voice.config.sample_rate)
         for index, part in enumerate(plan):
-            phonemes = g2p.phrase(part.text, part.punctuation)
-            raw = voice.phoneme_ids_to_audio(voice.phonemes_to_ids(phonemes), config)
+            if any(is_foreign(m.group()) for m in _WORD.finditer(part.text)):
+                punctuation = '.' if part.punctuation == '\n' else part.punctuation
+                phonemes = g2p.phrase(part.text, punctuation)
+                raw = voice.phoneme_ids_to_audio(voice.phonemes_to_ids(phonemes), config)
+            else:
+                chunks = [c.audio_float_array for c in voice.synthesize(part.spoken_text, syn_config=config)]
+                if not chunks:
+                    raise RuntimeError('Piper returned no sentence audio.')
+                raw = np.concatenate(chunks)
             audio, fixed = tidy_pcm(raw, voice.config.sample_rate)
             repaired += fixed
-            # Scale pauses moderately with reading speed, independently of pitch.
-            pause = part.pause / speed if index + 1 < len(plan) else 0.0
-            silence = np.zeros(round(pause * voice.config.sample_rate), dtype=np.int16)
+            active = audio[np.abs(audio) > 0.002]
+            active_squares += float(np.sum(active.astype(np.float64) ** 2))
+            active_count += len(active)
+            peak = max(peak, float(np.max(np.abs(audio))))
+            # Keep pauses at base speed, then retime the complete waveform once.
+            pause = part.pause if index + 1 < len(plan) else 0.0
+            silence = np.zeros(round(pause * voice.config.sample_rate), dtype='<i2')
             stream.writeframes((audio * 32767).astype('<i2').tobytes())
-            stream.writeframes(silence.astype('<i2').tobytes())
+            stream.writeframes(silence.tobytes())
             utterances.append({'text': part.text, 'punctuation': part.punctuation,
                                'start_sample': total, 'speech_samples': len(audio),
                                'pause_samples': len(silence), 'repaired_gaps': fixed})
             total += len(audio) + len(silence)
             if (index + 1) % 25 == 0:
                 print(f'Piper: {index + 1}/{len(plan)} phrases', flush=True)
+    if not active_count or peak <= 0:
+        raise RuntimeError('Piper returned no audible speech.')
+    rms = (active_squares / active_count) ** 0.5
+    gain = min(0.09 / max(rms, 1e-6), 0.86 / peak)
+    level_wav(output, gain)
     return {'sample_rate': voice.config.sample_rate, 'samples': total,
             'foreign_words': g2p.foreign_count, 'repaired_gaps': repaired,
-            'utterances': utterances}
+            'utterances': utterances, 'profile': SOFT_PROFILE, 'level_gain': gain,
+            'noise_scale': SOFT_NOISE_SCALE, 'noise_w_scale': SOFT_NOISE_W_SCALE,
+            'base_speed': 1.0, 'playback_speed': speed, 'encode_filter': mp3_filter(speed)}
 
 
 def main():

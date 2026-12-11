@@ -91,10 +91,14 @@ This voice uses VieNeu v3 Turbo **3.8.7**, ONNX CPU FP32, with the enrolled spea
 
 The **Custom VieNeu voice check** workflow validates the preset and synthesizes a two-chapter listening sample after relevant changes. Download the `giong-rieng-cloud-listening-test` artifact to hear it.
 
-## Ngọc Huyền Cloud pronunciation and pauses
+## Ngọc Huyền Cloud — approved soft Piper profile
 
-Ngọc Huyền Cloud still uses the verified Piper model. Its front end collapses wrapped lines and repeated spaces, splits at punctuation, and uses English eSpeak phonemes for recognized foreign tokens within the same Vietnamese voice. It preserves decimal numbers and common English abbreviations. Ambiguous unaccented Vietnamese syllables remain Vietnamese except for a small capitalized-name list. This is pronunciation assistance, not a multilingual model: unusual names and non-English pronunciation can still need corrections.
+The `piper-ngochuyen` voice uses the original verified Piper model with the user-approved listening sample #1 settings: generator noise 0.5/0.5, native Vietnamese phonemes, and a gentle high-pass / treble EQ / peak limiter. Foreign-name phrases retain the mixed English/Vietnamese phonemizer. No VieNeu clone is used for this voice.
 
-At 1x, comma pauses are 160 ms and sentence pauses are 340 ms; these scale with the selected speed. Exceptional long phrases without punctuation use only a 25 ms continuation gap. Generated quiet gaps over 450 ms inside a phrase are shortened to about 90 ms, before punctuation pauses are added. Source story text and chapter grouping are unchanged.
+Speech is generated at the model's natural pace, globally levelled with bounded memory, and sped up with FFmpeg `atempo`, preserving pitch. The updated desktop app defaults this voice to 1.25x when selected. Existing apps can select 1.25x manually.
 
-The worker checks synthesize a real foreign-name and punctuation sample, validate PCM and pause lengths, and publish the `piper-prosody-listening-test` artifact.
+At base speed, commas pause 180 ms; periods and explicit line breaks pause 380 ms. A period followed by line breaks creates one pause. Repeated spaces stay silent. Exceptional unpunctuated long phrases use a 40 ms continuation gap without adding a full stop. All pauses scale with the selected playback speed.
+
+The worker keeps one Piper model load per chapter group, the same model checksum and voice ID, and two chapters per group for Piper. Nam Minh and Hoài My retain one chapter per group. Existing workflow runs stay pinned to their starting commit.
+
+Worker checks synthesize real Piper chapter groups and a foreign-name / punctuation sample, validate PCM levels and playback speed, and publish `piper-prosody-listening-test` for review.

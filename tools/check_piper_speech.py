@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 import wave
 import numpy as np
-from worker.piper_speech import render_wav
+from worker.piper_speech import render_wav, mp3_filter
 
 SAMPLE = '''Chương 1: Cuộc gặp ở London.
 Thật không       may khi William và Edward đến nơi, cơn mưa đã bắt đầu. Sherlock Holmes nhìn John Watson, rồi khẽ nói: chúng ta cần chờ thêm một chút.
@@ -37,7 +37,7 @@ def main():
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as tmp:
         wav = Path(tmp) / 'sample.wav'
-        report = render_wav(args.model, SAMPLE, wav, speed=1.15)
+        report = render_wav(args.model, SAMPLE, wav, speed=1.25)
         sr = report['sample_rate']
         with wave.open(str(wav), 'rb') as source:
             assert source.getnchannels() == 1 and source.getsampwidth() == 2
@@ -45,6 +45,11 @@ def main():
         assert len(audio) == report['samples'] and len(audio) > sr * 10
         assert np.isfinite(audio).all() and float(np.max(np.abs(audio))) <= 1.0
         assert report['foreign_words'] >= 12
+        assert report['profile'] == 'piper-soft-v1'
+        assert report['noise_scale'] == report['noise_w_scale'] == 0.5
+        assert report['base_speed'] == 1.0 and report['playback_speed'] == 1.25
+        assert float(np.max(np.abs(audio))) <= 0.861
+        assert any(item['punctuation'] == '\n' for item in report['utterances'])
         gaps = []
         for index, item in enumerate(report['utterances']):
             start = item['start_sample']
@@ -55,15 +60,21 @@ def main():
             if index + 1 < len(report['utterances']):
                 pause = item['pause_samples'] / sr
                 if item['punctuation'] == ',':
-                    assert 0.13 <= pause <= 0.15
-                if item['punctuation'] == '.':
-                    assert 0.28 <= pause <= 0.31
+                    assert 0.179 <= pause <= 0.181
+                if item['punctuation'] in {'.', '\n'}:
+                    assert 0.379 <= pause <= 0.381
         assert any('Thật không may khi William' in item['text'] for item in report['utterances'])
         report['longest_intra_phrase_quiet_seconds'] = max(gaps)
         report['duration_seconds'] = len(audio) / sr
         args.report.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
         args.output.with_suffix('.txt').write_text(SAMPLE, encoding='utf-8')
-        subprocess.run([args.ffmpeg, '-hide_banner', '-loglevel', 'error', '-xerror', '-y', '-i', str(wav), '-c:a', 'libmp3lame', '-b:a', '128k', str(args.output)], check=True)
+        subprocess.run([args.ffmpeg, '-hide_banner', '-loglevel', 'error', '-xerror', '-y', '-i', str(wav), '-af', mp3_filter(1.25), '-c:a', 'libmp3lame', '-b:a', '128k', str(args.output)], check=True)
+        decoded = subprocess.check_output([args.ffmpeg, '-v', 'error', '-xerror', '-i', str(args.output), '-f', 'f32le', '-ac', '1', '-ar', str(sr), '-'])
+        playback = np.frombuffer(decoded, dtype='<f4')
+        assert np.isfinite(playback).all() and float(np.max(np.abs(playback))) < 0.96
+        ratio = len(playback) / len(audio)
+        assert 0.77 < ratio < 0.83, ratio
+        print('Approved Piper profile, peak level, newline pauses, foreign names and 1.25x playback passed.')
         print(json.dumps({k:report[k] for k in ('duration_seconds','foreign_words','repaired_gaps','longest_intra_phrase_quiet_seconds')}, ensure_ascii=False))
 
 

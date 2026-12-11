@@ -302,6 +302,10 @@ def synthesize_piper(text: str, rate: str, output: Path) -> None:
     model = Path(os.environ.get("PIPER_MODEL_PATH", "models/ngochuyennew.onnx"))
     if not model.is_file() or not Path(str(model) + ".json").is_file():
         raise RuntimeError("Piper model/config missing; provision the verified model first.")
+    try:
+        from worker.piper_speech import mp3_filter
+    except ModuleNotFoundError:
+        from piper_speech import mp3_filter
     speed = 1.0 + int(rate.rstrip("%")) / 100.0
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="sanh-piper-") as tmp:
@@ -321,7 +325,7 @@ def synthesize_piper(text: str, rate: str, output: Path) -> None:
         encoded = root / "speech.mp3"
         subprocess.run(
             ["ffmpeg", "-hide_banner", "-loglevel", "error", "-xerror", "-y",
-             "-i", str(wav), "-ac", "1", "-ar", "22050",
+             "-i", str(wav), "-af", mp3_filter(speed), "-ac", "1", "-ar", "22050",
              "-c:a", "libmp3lame", "-b:a", "128k", str(encoded)],
             check=True,
         )
