@@ -82,14 +82,14 @@ jobs:
           key: vieneu-turbo-3.8.7-fp32-linux-v1
       - name: Install VieNeu Turbo
         run: python -m pip install --disable-pip-version-check vieneu==3.8.7
-      - name: Test rebuilt Ngoc Huyen bilingual synthesis
+      - name: Test legacy request with rebuilt Ngoc Huyen voice
         run: |
           python - <<'PY'
           import asyncio, tempfile, subprocess, shutil
           import numpy as np
           from pathlib import Path
           from worker.run_job import create_audio_segment, merge_audio_segments
-          payload = {"voice": "vieneu-ngochuyen-v2", "rate": 1.15,
+          payload = {"voice": "vieneu-ngochuyen", "rate": 1.15,
                      "text": "Chương 1: Khởi hành\nWilliam và Edward gặp Adam ở London. Jack mời Michael thưởng thức chocolate.\n\nChương 2: Biển cả\nRog và Linna bước lên con tàu Black Pearl. Họ nhìn thấy một thành phố cổ."}
           with tempfile.TemporaryDirectory() as tmp:
               root = Path(tmp)

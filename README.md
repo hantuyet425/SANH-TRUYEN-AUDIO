@@ -77,7 +77,9 @@ The client can send `"voice": "piper-ngochuyen"` with the existing numeric `rate
 
 Select **Ngọc Huyền VieNeu mới** in the desktop app. The voice ID is `vieneu-ngochuyen-v2`. It replaces the retired `vieneu-ngochuyen` built-in preset path with a freshly enrolled voice in `voices/ngoc-huyen-v2.vieneu.json`, derived from the user's supplied 30.08-second WAV recording. The enrollment uses a 6.9-second excerpt between pauses (12.4–19.3 seconds). The user approved publishing voice presets in this repository.
 
-Both VieNeu voices use version **3.8.7**, ONNX CPU FP32, with explicit speaker embeddings and reference codes. No name-based built-in speaker lookup or fallback to a different voice is used. Foreign names are kept intact, native punctuation handling is retained, and the app initially selects 1.0x speed for either VieNeu voice. A bad preset stops the job before matrix synthesis.
+Both VieNeu voices use version **3.8.7**, ONNX CPU FP32, with explicit speaker embeddings and reference codes. No name-based built-in speaker lookup or fallback to a different voice is used. Foreign names are kept intact and native punctuation handling is retained. The updated app initially selects 1.25x for Ngọc Huyền VieNeu mới and 1.0x for Giọng riêng VieNeu. A bad preset stops the job before matrix synthesis.
+
+Requests from older or already-running desktop apps that still send `vieneu-ngochuyen` are normalized to `vieneu-ngochuyen-v2`. Dependency installation, synthesis, and merging use the same normalized ID, so these requests use the rebuilt voice. Unknown voice IDs fail during preparation with the requested ID in the error message.
 
 **Ngọc Huyền Cloud (`piper-ngochuyen`) remains the existing Piper voice.** Its model, checksum verification, synthesis settings, and routing are unchanged.
 

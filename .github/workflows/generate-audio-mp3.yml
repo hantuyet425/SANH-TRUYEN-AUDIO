@@ -132,13 +132,14 @@ jobs:
         id: voice
         run: |
           python - <<'PY'
-          import json, os
-          with open("work/input/payload.json", encoding="utf-8") as f:
-              payload = json.load(f)
+          import os
+          from pathlib import Path
+          from worker.run_job import normalize_voice, read_payload, voice_runtime_flags
+          payload = read_payload(Path("work/input/payload.json"))
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
-              f.write("piper=" + str(payload.get("voice") == "piper-ngochuyen").lower() + "\n")
-              f.write("vieneu=" + str(payload.get("voice") == "vieneu-ngochuyen-v2").lower() + "\n")
-              f.write("custom_vieneu=" + str(payload.get("voice") == "vieneu-giong-rieng").lower() + "\n")
+              for name, enabled in voice_runtime_flags(payload.get("voice")).items():
+                  f.write(name + "=" + str(enabled).lower() + "\n")
+          print("Selected voice:", normalize_voice(payload.get("voice")))
           PY
 
       - name: Install and verify FFmpeg before local TTS

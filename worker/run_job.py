@@ -24,6 +24,8 @@ CUSTOM_VIENEU_VOICE = "vieneu-giong-rieng"
 CUSTOM_VIENEU_PRESET = Path(__file__).resolve().parents[1] / "voices" / "giong-rieng.vieneu.json"
 NGOC_HUYEN_VIENEU_PRESET = Path(__file__).resolve().parents[1] / "voices" / "ngoc-huyen-v2.vieneu.json"
 SUPPORTED_VOICES = {"vi-VN-NamMinhNeural", "vi-VN-HoaiMyNeural", PIPER_VOICE, VIENEU_VOICE, CUSTOM_VIENEU_VOICE}
+# Accept requests from an already-running desktop app, but use only the new voice.
+VOICE_ALIASES = {"vieneu-ngochuyen": VIENEU_VOICE}
 MAX_SEGMENT_CHARACTERS = 5000
 TTS_RETRY_ATTEMPTS = 5
 TTS_RETRY_BASE_DELAY_SECONDS = 3
@@ -31,6 +33,24 @@ CHAPTER_RE = re.compile(
     r"(?im)^\s*((?:chương|chapter|chap\.?|hồi)\s+[^\n]{1,100}|"
     r"第[0-9０-９零〇○一二两兩三四五六七八九十百千万萬亿億]+[章节回节節集话話篇卷部][^\n]{0,100})\s*$"
 )
+
+
+def normalize_voice(value: Any) -> str:
+    requested = str(value or "vi-VN-NamMinhNeural").strip()
+    voice = VOICE_ALIASES.get(requested, requested)
+    if voice not in SUPPORTED_VOICES:
+        raise RuntimeError(
+            f"Mã giọng không được hỗ trợ: {requested[:80]!r}. "
+            "Hãy cập nhật tool hoặc chọn một giọng có trong danh sách."
+        )
+    return voice
+
+
+def voice_runtime_flags(value: Any) -> dict[str, bool]:
+    """Use the same normalization for dependency installation and synthesis."""
+    voice = normalize_voice(value)
+    return {"piper": voice == PIPER_VOICE, "vieneu": voice == VIENEU_VOICE,
+            "custom_vieneu": voice == CUSTOM_VIENEU_VOICE}
 
 
 def read_payload(path: Path) -> dict[str, Any]:
@@ -43,6 +63,8 @@ def read_payload(path: Path) -> dict[str, Any]:
         raise RuntimeError("The audio job payload must be a JSON object.")
     if not isinstance(payload.get("text"), str) or not payload["text"].strip():
         raise RuntimeError("The audio job contains no text.")
+    if "voice" in payload:
+        payload["voice"] = normalize_voice(payload["voice"])
     return payload
 
 
@@ -414,6 +436,7 @@ def synthesize_vieneu(text: str, rate: str, output: Path, *, custom_voice: bool 
 
 
 async def synthesize_chunk(text: str, voice: str, rate: str, output: Path) -> None:
+    voice = normalize_voice(voice)
     if voice == CUSTOM_VIENEU_VOICE:
         await asyncio.to_thread(synthesize_vieneu, text, rate, output, custom_voice=True)
         return
@@ -502,10 +525,8 @@ async def create_audio(
 ) -> dict[str, Any]:
     """Legacy single-run path, retaining in-process concurrency for local testing."""
     text = payload["text"]
-    voice = str(payload.get("voice") or "vi-VN-NamMinhNeural")
+    voice = normalize_voice(payload.get("voice"))
     rate = rate_string(float(payload.get("rate", 1.0)))
-    if voice not in SUPPORTED_VOICES:
-        raise RuntimeError("Unsupported Vietnamese voice selected.")
 
     chapter_manifest, segment_texts = build_audio_plan(text, max_chars=max_chars)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -560,10 +581,8 @@ async def create_audio_shard(
     if not 0 <= shard_index < shard_count:
         raise RuntimeError("Invalid audio shard index.")
 
-    voice = str(payload.get("voice") or "vi-VN-NamMinhNeural")
+    voice = normalize_voice(payload.get("voice"))
     rate = rate_string(float(payload.get("rate", 1.0)))
-    if voice not in SUPPORTED_VOICES:
-        raise RuntimeError("Unsupported Vietnamese voice selected.")
     chapters, segment_texts = build_audio_plan(payload["text"])
     assigned = [
         (index, chunk)
@@ -615,10 +634,8 @@ async def create_audio_segment(
     segment_index: int,
 ) -> dict[str, Any]:
     """Synthesize up to two consecutive whole chapters as one ordinary MP3."""
-    voice = str(payload.get("voice") or "vi-VN-NamMinhNeural")
+    voice = normalize_voice(payload.get("voice"))
     rate = rate_string(float(payload.get("rate", 1.0)))
-    if voice not in SUPPORTED_VOICES:
-        raise RuntimeError("Unsupported Vietnamese voice selected.")
 
     _chapters, chapter_texts = build_group_audio_plan(payload["text"])
     if segment_index < 1 or segment_index > len(chapter_texts):
@@ -645,10 +662,8 @@ def merge_audio_segments(
     output_name: str = "au1.mp3",
 ) -> dict[str, Any]:
     """Merge one MP3 per chapter group into one ordered auN.mp3 audiobook."""
-    voice = str(payload.get("voice") or "vi-VN-NamMinhNeural")
+    voice = normalize_voice(payload.get("voice"))
     rate = rate_string(float(payload.get("rate", 1.0)))
-    if voice not in SUPPORTED_VOICES:
-        raise RuntimeError("Unsupported Vietnamese voice selected.")
     if max_parallel not in {1, 2, 3, 4, 6, 8, 10, 20, 30, 50}:
         raise RuntimeError("max_parallel must be one of: 1, 2, 3, 4, 6, 8, 10, 20, 30, 50.")
     if not re.fullmatch(r"au[1-9][0-9]*\.mp3", output_name):

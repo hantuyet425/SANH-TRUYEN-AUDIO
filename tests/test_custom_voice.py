@@ -9,6 +9,46 @@ from worker import run_job
 
 
 class CustomVoiceTests(unittest.TestCase):
+    def test_legacy_payload_uses_new_voice_and_installs_vieneu(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'payload.json'
+            path.write_text(json.dumps({'text': 'Xin chào.', 'voice': 'vieneu-ngochuyen', 'rate': 1.2}), encoding='utf-8')
+            payload = run_job.read_payload(path)
+        self.assertEqual(payload['voice'], run_job.VIENEU_VOICE)
+        self.assertEqual(payload['rate'], 1.2)
+        self.assertEqual(run_job.voice_runtime_flags(payload['voice']),
+                         {'piper': False, 'vieneu': True, 'custom_vieneu': False})
+        self.assertEqual(run_job.voice_runtime_flags('vieneu-ngochuyen'),
+                         run_job.voice_runtime_flags(run_job.VIENEU_VOICE))
+
+    def test_legacy_voice_routes_to_replacement_without_old_model(self):
+        with patch.object(run_job, 'synthesize_vieneu') as synthesize:
+            asyncio.run(run_job.synthesize_chunk('Xin chào.', 'vieneu-ngochuyen', '+20%', Path('test.mp3')))
+        synthesize.assert_called_once_with('Xin chào.', '+20%', Path('test.mp3'))
+
+    def test_legacy_two_chapter_job_reaches_the_new_backend(self):
+        async def synthesize(text, voice, rate, destination):
+            self.assertEqual(voice, run_job.VIENEU_VOICE)
+            destination.write_bytes(b'test-audio')
+        payload = {'text': 'Chương 1: Đầu\nXin chào.\n\nChương 2: Sau\nTạm biệt.',
+                   'voice': 'vieneu-ngochuyen', 'rate': 1.2}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(run_job, 'synthesize_chunk', side_effect=synthesize):
+            result = asyncio.run(run_job.create_audio_segment(payload, Path(tmp), 1))
+            self.assertTrue((Path(tmp) / result['file']).is_file())
+
+    def test_unknown_voice_fails_during_payload_preparation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'payload.json'
+            path.write_text(json.dumps({'text': 'Xin chào.', 'voice': 'unknown-voice'}), encoding='utf-8')
+            with self.assertRaisesRegex(RuntimeError, 'unknown-voice'):
+                run_job.read_payload(path)
+
+    def test_existing_piper_and_edge_runtime_flags_are_unchanged(self):
+        self.assertEqual(run_job.voice_runtime_flags('piper-ngochuyen'),
+                         {'piper': True, 'vieneu': False, 'custom_vieneu': False})
+        self.assertFalse(any(run_job.voice_runtime_flags('vi-VN-NamMinhNeural').values()))
+        self.assertEqual(run_job.normalize_voice(None), 'vi-VN-NamMinhNeural')
+
     def test_committed_preset_is_usable(self):
         voice = run_job.load_custom_vieneu_voice()
         self.assertEqual(len(voice['speaker_emb']), 192)
