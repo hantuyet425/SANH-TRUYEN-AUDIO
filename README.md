@@ -90,3 +90,11 @@ Select **Giọng riêng VieNeu** in the updated Windows app. It sends `"voice": 
 This voice uses VieNeu v3 Turbo **3.8.7**, ONNX CPU FP32, with the enrolled speaker embedding and reference codes in `voices/giong-rieng.vieneu.json`. The user explicitly approved publishing this voice preset in this public repository. The preset is reusable without the original reference recording and requires no Actions Secret. A missing or invalid preset stops the job instead of falling back to a different speaker. Native Vietnamese/English phonemization and punctuation handling are retained; unusual names still need listening checks.
 
 The **Custom VieNeu voice check** workflow validates the preset and synthesizes a two-chapter listening sample after relevant changes. Download the `giong-rieng-cloud-listening-test` artifact to hear it.
+
+## Ngọc Huyền Cloud pronunciation and pauses
+
+Ngọc Huyền Cloud still uses the verified Piper model. Its front end collapses wrapped lines and repeated spaces, splits at punctuation, and uses English eSpeak phonemes for recognized foreign tokens within the same Vietnamese voice. It preserves decimal numbers and common English abbreviations. Ambiguous unaccented Vietnamese syllables remain Vietnamese except for a small capitalized-name list. This is pronunciation assistance, not a multilingual model: unusual names and non-English pronunciation can still need corrections.
+
+At 1x, comma pauses are 160 ms and sentence pauses are 340 ms; these scale with the selected speed. Exceptional long phrases without punctuation use only a 25 ms continuation gap. Generated quiet gaps over 450 ms inside a phrase are shortened to about 90 ms, before punctuation pauses are added. Source story text and chapter grouping are unchanged.
+
+The worker checks synthesize a real foreign-name and punctuation sample, validate PCM and pause lengths, and publish the `piper-prosody-listening-test` artifact.

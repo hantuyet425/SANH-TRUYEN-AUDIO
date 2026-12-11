@@ -286,44 +286,15 @@ def rate_string(rate: float) -> str:
 
 
 def piper_input(text: str, limit: int = 600) -> str:
-    """Use bounded utterances and the desktop engine's typography normalization."""
-    text = unicodedata.normalize("NFC", text)
-    text = text.translate(str.maketrans({"。": ".", "！": "!", "？": "?", "，": ",",
-                                       "、": ",", "；": ";", "：": ":"}))
-    text = re.sub(r"(?<=\d)[ \t]*[-‐‑–—][ \t]*(?=\d)", " đến ", text)
-    text = re.sub(r"(?<![\w])[-−](?=\d)", " âm ", text)
-    text = re.sub(r"(?<=\w)[ \t]*[-‐‑]+[ \t]*(?=\w)", " ", text)
-    text = re.sub(r"(?m)^[ \t]*[-‐‑–—]+[ \t]*", "", text)
-    text = re.sub(r"[-‐‑–—]+", ", ", text)
-    text = re.sub(r'[【】\[\]{}()〈〉《》「」『』“”„«»"]', " ", text)
-    text = re.sub(r"(?<!\w)['‘’]+|['‘’]+(?!\w)", " ", text)
-    text = re.sub(r"(?<=\d)[ \t]*%", " phần trăm", text)
-    text = re.sub(r"(?<=\d)[ \t]*/[ \t]*(?=\d)", " trên ", text)
-    text = re.sub(r"×[ \t]*(?=\d)", " nhân ", text)
-    text = re.sub(r"[→⇒]", " thành ", text)
-    text = re.sub(r"(?:\.{2,}|…+)", ".", text)
-    text = re.sub(r"[!?]{2,}", lambda m: m.group()[0], text)
-    text = re.sub(r"[~～*#_•◆★☆|`\\]", " ", text)
-    lines = [" ".join(line.split()) for line in text.splitlines()]
-    text = "\n".join(line for line in lines if any(c.isalnum() for c in line)).strip()
-    parts = []
-    while len(text) > limit:
-        window = text[:limit + 1]
-        breaks = [m.end() for m in re.finditer(r"(?:[.!?;:]\s+|\n+)", window)
-                  if limit // 2 <= m.end() <= limit]
-        cut = breaks[-1] if breaks else max(window.rfind(" ", 0, limit + 1),
-                                              window.rfind("\n", 0, limit + 1))
-        if cut <= 0:
-            cut = limit
-            while cut > 1 and unicodedata.combining(text[cut]):
-                cut -= 1
-        parts.append(" ".join(text[:cut].split()))
-        text = text[cut:].strip()
-    if text:
-        parts.append(" ".join(text.split()))
-    if not parts:
+    """Normalize typography without inventing sentence breaks at fixed offsets."""
+    try:
+        from worker.piper_speech import normalize_text
+    except ModuleNotFoundError:
+        from piper_speech import normalize_text
+    normalized = normalize_text(text)
+    if not any(c.isalnum() for c in normalized):
         raise RuntimeError("Piper input is empty after typography normalization.")
-    return "\n".join(parts) + "\n"
+    return normalized + "\n"
 
 
 def synthesize_piper(text: str, rate: str, output: Path) -> None:
@@ -339,13 +310,10 @@ def synthesize_piper(text: str, rate: str, output: Path) -> None:
         source = root / "speech.txt"
         source.write_text(piper_input(text), encoding="utf-8")
         import sys
-        # Piper 1.3.0 computes silence bytes as int(rate * seconds * 2).
-        # At 22050 Hz, 0.25 gives 11025 bytes and misaligns 16-bit PCM.
-        # 0.24 gives 10584 bytes (5292 whole samples), preserving alignment.
         subprocess.run(
-            [sys.executable, "-m", "piper", "--model", str(model.resolve()),
-             "-f", str(wav), "--length-scale", str(1.0 / speed),
-             "--sentence-silence", "0.24", "--input-file", str(source)],
+            [sys.executable, str(Path(__file__).with_name("piper_speech.py")),
+             "--model", str(model.resolve()), "--input", str(source),
+             "--output", str(wav), "--speed", str(speed)],
             check=True,
         )
         if not wav.is_file() or wav.stat().st_size <= 44:

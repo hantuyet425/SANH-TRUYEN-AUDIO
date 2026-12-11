@@ -69,6 +69,19 @@ jobs:
               shutil.copyfile(root / "result" / "au1.mp3", "piper-test.mp3")
               print("Piper smoke test passed:", duration)
           PY
+      - name: Check punctuation, foreign names and intra-phrase gaps
+        run: |
+          python -m unittest discover -s tests -p test_piper_frontend.py -v
+          python -m tools.check_piper_speech
+      - name: Upload prosody listening sample
+        uses: actions/upload-artifact@v4
+        with:
+          name: piper-prosody-listening-test
+          path: |
+            piper-prosody-test.mp3
+            piper-prosody-test.txt
+            piper-prosody-report.json
+          retention-days: 1
       - name: Upload listening sample
         uses: actions/upload-artifact@v4
         with:
