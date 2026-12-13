@@ -4,7 +4,9 @@ import os
 import shutil
 import subprocess
 import unittest
-from worker.piper_speech import VOLUME_CONTROL_FILTER
+import json
+import re
+from worker.piper_speech import VOLUME_CONTROL_FILTER, LOUDNESS_FILTER, mp3_filter
 
 FFMPEG = os.environ.get('FFMPEG') or shutil.which('ffmpeg')
 
@@ -12,14 +14,18 @@ FFMPEG = os.environ.get('FFMPEG') or shutil.which('ffmpeg')
 class PiperVolumeTests(unittest.TestCase):
     sample_rate = 22050
 
-    def process(self, samples):
+    def process(self, samples, filters=None):
         import numpy as np
         data = subprocess.check_output([
             FFMPEG, '-v', 'error', '-xerror', '-f', 'f32le', '-ar', str(self.sample_rate),
-            '-ac', '1', '-i', 'pipe:0', '-af', VOLUME_CONTROL_FILTER, '-f', 'f32le', 'pipe:1',
+            '-ac', '1', '-i', 'pipe:0', '-af', filters or VOLUME_CONTROL_FILTER, '-f', 'f32le', 'pipe:1',
         ], input=np.asarray(samples, dtype='<f4').tobytes())
         result = np.frombuffer(data, dtype='<f4')
-        self.assertEqual(len(result), len(samples))
+        if filters:
+            # atempo/resampling round a few milliseconds at stream edges.
+            self.assertLessEqual(abs(len(result)-len(samples)), round(self.sample_rate*0.01))
+        else:
+            self.assertEqual(len(result), len(samples))
         self.assertTrue(np.isfinite(result).all())
         return result
 
@@ -57,3 +63,27 @@ class PiperVolumeTests(unittest.TestCase):
         original = np.r_[leading, pause, self.tone(1, 0.05)]
         fixed = self.process(original)
         np.testing.assert_array_equal(fixed[len(leading):len(leading)+len(pause)], pause)
+
+    def test_complete_profile_lifts_quiet_speech_without_a_loud_word_jump(self):
+        import numpy as np
+        original = np.r_[self.tone(8, 0.03), self.tone(8, 0.06), self.tone(8, 0.03)]
+        word_start = round(14 * self.sample_rate)
+        word = self.tone(0.25, 0.6)
+        original[word_start:word_start+len(word)] = word
+        fixed = self.process(original, mp3_filter(1))
+        self.assertLess(float(np.abs(fixed).max()), 0.90)
+        quiet = slice(3*self.sample_rate, 6*self.sample_rate)
+        self.assertGreater(float(np.mean(fixed[quiet]**2)), float(np.mean(original[quiet]**2))*4)
+        ordinary = fixed[11*self.sample_rate:13*self.sample_rate]
+        emphasized = fixed[word_start+round(0.05*self.sample_rate):word_start+round(0.2*self.sample_rate)]
+        rise = 10*np.log10(np.mean(emphasized**2)/np.mean(ordinary**2))
+        self.assertLess(float(rise), 10)
+        result = subprocess.run([
+            FFMPEG, '-hide_banner', '-nostats', '-f', 'f32le', '-ar', str(self.sample_rate),
+            '-ac', '1', '-i', 'pipe:0', '-af', LOUDNESS_FILTER+':print_format=json', '-f', 'null', '-',
+        ], input=fixed.astype('<f4').tobytes(), capture_output=True, check=True)
+        blocks = re.findall(r'\{\s*"input_i".*?\}', result.stderr.decode('utf-8', 'replace'), re.S)
+        measured = json.loads(blocks[-1])
+        self.assertAlmostEqual(float(measured['input_i']), -18, delta=1.5)
+        # LRA is a statistical target, not an instantaneous hard ceiling.
+        self.assertLessEqual(float(measured['input_lra']), 6)

@@ -28,22 +28,24 @@ _ACRONYMS = frozenset('HP MP XP EXP CPU GPU USB AI NPC RPG VIP PDF TXT TV DNA AD
 # Names which overlap valid unaccented Vietnamese syllables. Match their
 # capitalized spelling only, so normal words such as 'tom' are not changed.
 _AMBIGUOUS_NAMES = frozenset('Tom Tim Ben Sam Dan Ken Kim Bob Bill Max'.split())
-SOFT_PROFILE = "piper-soft-v2-levelled"
+SOFT_PROFILE = "piper-soft-v3-even"
 SOFT_NOISE_SCALE = 0.5
 SOFT_NOISE_W_SCALE = 0.5
 # Downward gain only: control isolated loud words without boosting quiet speech.
 VOLUME_CONTROL_FILTER = 'acompressor=threshold=0.16:ratio=4:attack=5:release=180:makeup=1:knee=2:detection=rms'
+# Lift controlled speech to a consistent listening level, with a true-peak ceiling.
+LOUDNESS_FILTER = 'loudnorm=I=-18:LRA=4:TP=-2'
 
 
 def mp3_filter(speed: float) -> str:
-    """Keep the approved timbre; reduce sudden loud syllables before limiting."""
+    """Keep the approved timbre, tame loud syllables, and restore clear, even loudness."""
     if not 0.5 <= speed <= 2.0:
         raise ValueError('Speed must be between 0.5 and 2.0.')
     return (f'atempo={speed:g},highpass=f=65,'
             'equalizer=f=3600:t=q:w=1:g=-1.8,'
             'equalizer=f=6500:t=q:w=1:g=-1.2,'
-            f'{VOLUME_CONTROL_FILTER},'
-            'alimiter=limit=0.88:level=0')
+            f'{VOLUME_CONTROL_FILTER},{LOUDNESS_FILTER},'
+            'aresample=22050,alimiter=limit=0.88:level=0:latency=1')
 
 
 def normalize_text(text: str) -> str:
