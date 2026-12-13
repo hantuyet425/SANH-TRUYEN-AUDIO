@@ -45,7 +45,7 @@ def main():
         assert len(audio) == report['samples'] and len(audio) > sr * 10
         assert np.isfinite(audio).all() and float(np.max(np.abs(audio))) <= 1.0
         assert report['foreign_words'] >= 12
-        assert report['profile'] == 'piper-soft-v1'
+        assert report['profile'] == 'piper-soft-v2-levelled'
         assert report['noise_scale'] == report['noise_w_scale'] == 0.5
         assert report['base_speed'] == 1.0 and report['playback_speed'] == 1.25
         assert float(np.max(np.abs(audio))) <= 0.861
@@ -80,3 +80,4 @@ def main():
 
 if __name__ == '__main__':
     main()
+

@@ -87,7 +87,7 @@ class PiperFrontendTests(unittest.TestCase):
                 tidy_pcm(raw, 22050)
 
     def test_approved_soft_filter_keeps_speed_separate_from_pitch(self):
-        self.assertEqual(mp3_filter(1.25), 'atempo=1.25,highpass=f=65,equalizer=f=3600:t=q:w=1:g=-1.8,equalizer=f=6500:t=q:w=1:g=-1.2,alimiter=limit=0.88:level=0')
+        self.assertEqual(mp3_filter(1.25), 'atempo=1.25,highpass=f=65,equalizer=f=3600:t=q:w=1:g=-1.8,equalizer=f=6500:t=q:w=1:g=-1.2,acompressor=threshold=0.16:ratio=4:attack=5:release=180:makeup=1:knee=2:detection=rms,alimiter=limit=0.88:level=0')
         for value in (0.4, 2.1):
             with self.assertRaises(ValueError):
                 mp3_filter(value)
@@ -111,3 +111,4 @@ class PiperFrontendTests(unittest.TestCase):
             self.assertTrue(np.array_equal(result[22050:30429], raw[22050:30429]))
             self.assertEqual(int(result[0]), 5000)
             self.assertEqual(int(result[-1]), -5000)
+
