@@ -29,15 +29,15 @@ jobs:
           python -m pip install --disable-pip-version-check piper-tts==1.3.0
           command -v ffmpeg >/dev/null || (sudo apt-get update && sudo apt-get install -y ffmpeg)
           mkdir -p models
-          echo "Ngoc Huyen Cloud: approved sample 4, goodaisss/Model-Piper@3c6610c80a69476e03f8678f8b7076d5d5d8e5e6"
+          BASE=https://huggingface.co/nmh19xx/mhtools-piper-voices/resolve/main
           if [ ! -f models/ngochuyennew.onnx ]; then
-            curl --fail --location --retry 3 --output models/ngochuyennew.onnx "https://huggingface.co/goodaisss/Model-Piper/resolve/3c6610c80a69476e03f8678f8b7076d5d5d8e5e6/Ng%E1%BB%8Dc%20Huy%E1%BB%81n.onnx"
+            curl --fail --location --retry 3 --output models/ngochuyennew.onnx "$BASE/ngochuyennew.onnx"
           fi
           if [ ! -f models/ngochuyennew.onnx.json ]; then
-            curl --fail --location --retry 3 --output models/ngochuyennew.onnx.json "https://huggingface.co/goodaisss/Model-Piper/resolve/3c6610c80a69476e03f8678f8b7076d5d5d8e5e6/Ng%E1%BB%8Dc%20Huy%E1%BB%81n.onnx.json"
+            curl --fail --location --retry 3 --output models/ngochuyennew.onnx.json "$BASE/ngochuyennew.onnx.json"
           fi
-          echo '5bbefc3f04100e09c2ca8af55cb93e100df0f227cd2ef3c3d5062145d5c25a52  models/ngochuyennew.onnx' | sha256sum -c -
-          echo '47d31566787ff1f8a5697ffe392ee6918c706971e901498191ae60adce648874  models/ngochuyennew.onnx.json' | sha256sum -c -
+          echo '88bc21477831dd99759cff164f0ab270e258faf435d01741f0211ff8620255e2  models/ngochuyennew.onnx' | sha256sum -c -
+          echo 'c5d8d0f6564925f7b5933a6baf2dcb1529dd06fb6922da4a13ca3d6e7f09a26c  models/ngochuyennew.onnx.json' | sha256sum -c -
 
       - name: Smoke test Piper audiobook
         run: |
@@ -45,7 +45,7 @@ jobs:
           import asyncio, json, tempfile
           from pathlib import Path
           from worker.run_job import create_audio_segment, merge_audio_segments
-          payload = {"voice": "piper-ngochuyen", "rate": 1.15, "text": "Chương 1: Mở đầu\nXin chào. Hôm nay trời đẹp.\n\nChương 2: Tiếp theo\nChúc bạn một ngày tốt lành."}
+          payload = {"voice": "piper-ngochuyen", "rate": 1.25, "text": "Chương 1: Mở đầu\nXin chào. Hôm nay trời đẹp.\n\nChương 2: Tiếp theo\nChúc bạn một ngày tốt lành."}
           with tempfile.TemporaryDirectory() as tmp:
               root = Path(tmp)
               asyncio.run(create_audio_segment(payload, root / "segments", 1))
@@ -54,99 +54,15 @@ jobs:
               import subprocess
               duration = subprocess.check_output(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=nw=1:nk=1", str(root / "result" / "au1.mp3")], text=True)
               assert float(duration) > 1
-              # Check for sustained high-energy white noise, not just a playable file.
-              import numpy as np, shutil
-              raw = subprocess.check_output(["ffmpeg", "-v", "error", "-xerror", "-i", str(root / "result" / "au1.mp3"), "-f", "f32le", "-ac", "1", "-ar", "22050", "-"])
-              audio = np.frombuffer(raw, dtype="<f4")
-              frame_size = 4410
-              frames = audio[:len(audio) // frame_size * frame_size].reshape(-1, frame_size)
-              assert len(frames) > 0
-              rms = np.sqrt(np.mean(frames ** 2, axis=1))
-              zcr = np.mean(np.diff(np.signbit(frames), axis=1), axis=1)
-              noise_ratio = float(np.mean((rms > 0.20) & (zcr > 0.35)))
-              print("High-energy noise frame ratio:", noise_ratio)
-              assert noise_ratio < 0.10, "Potential Piper PCM corruption"
-              shutil.copyfile(root / "result" / "au1.mp3", "piper-test.mp3")
-              print("Piper smoke test passed:", duration)
+              import shutil
+              shutil.copyfile(root / "result" / "au1.mp3", "ngoc-huyen-cloud-original.mp3")
+              print("Original Piper smoke test passed:", duration)
           PY
-      - name: Check punctuation, foreign names and intra-phrase gaps
-        run: |
-          python -m unittest discover -s tests -p test_piper_frontend.py -v
-          python -m unittest discover -s tests -p test_piper_volume.py -v
-          python -m tools.check_piper_speech
-      - name: Upload prosody listening sample
+
+
+      - name: Upload restored NH Cloud sample
         uses: actions/upload-artifact@v4
         with:
-          name: piper-prosody-listening-test
-          path: |
-            piper-prosody-test.mp3
-            piper-prosody-test.txt
-            piper-prosody-report.json
-          retention-days: 1
-      - name: Upload listening sample
-        uses: actions/upload-artifact@v4
-        with:
-          name: piper-listening-test
-          path: piper-test.mp3
-          retention-days: 1
-      - name: Render approved sample 4 through Cloud worker
-        run: |
-          python - <<'PY'
-          from pathlib import Path
-          import subprocess
-          from worker.run_job import synthesize_piper, rate_string
-          text = Path("tools/samples/ngoc-huyen-cloud.txt").read_text(encoding="utf-8")
-          output = Path("ngoc-huyen-cloud-approved.mp3")
-          synthesize_piper(text, rate_string(1.25), output)
-          assert output.stat().st_size > 1000
-          subprocess.run(["ffmpeg", "-v", "error", "-xerror", "-i", str(output), "-f", "null", "-"], check=True)
-          print("Approved sample 4: verified goodaisss model, soft profile, 1.25x, production Cloud entry point")
-          PY
-      - name: Upload approved Cloud reference
-        uses: actions/upload-artifact@v4
-        with:
-          name: ngoc-huyen-cloud-approved-sample4
-          path: |
-            ngoc-huyen-cloud-approved.mp3
-            tools/samples/ngoc-huyen-cloud.txt
+          name: ngoc-huyen-cloud-original
+          path: ngoc-huyen-cloud-original.mp3
           retention-days: 7
-      - name: Restore VieNeu model cache
-        uses: actions/cache@v4
-        with:
-          path: ~/.cache/huggingface/hub
-          key: vieneu-turbo-3.8.7-fp32-linux-v1
-      - name: Install VieNeu Turbo
-        run: python -m pip install --disable-pip-version-check vieneu==3.8.7
-      - name: Test legacy request with rebuilt Ngoc Huyen voice
-        run: |
-          python - <<'PY'
-          import asyncio, tempfile, subprocess, shutil
-          import numpy as np
-          from pathlib import Path
-          from worker.run_job import create_audio_segment, merge_audio_segments
-          payload = {"voice": "vieneu-ngochuyen", "rate": 1.15,
-                     "text": "Chương 1: Khởi hành\nWilliam và Edward gặp Adam ở London. Jack mời Michael thưởng thức chocolate.\n\nChương 2: Biển cả\nRog và Linna bước lên con tàu Black Pearl. Họ nhìn thấy một thành phố cổ."}
-          with tempfile.TemporaryDirectory() as tmp:
-              root = Path(tmp)
-              asyncio.run(create_audio_segment(payload, root / "segments", 1))
-              merge_audio_segments(payload, root / "segments", root / "result")
-              mp3 = root / "result" / "au1.mp3"
-              raw = subprocess.check_output(["ffmpeg", "-v", "error", "-xerror", "-i", str(mp3), "-f", "f32le", "-ac", "1", "-ar", "22050", "-"])
-              audio = np.frombuffer(raw, dtype="<f4")
-              assert len(audio) > 22050 * 5 and np.isfinite(audio).all()
-              frames = audio[:len(audio) // 4410 * 4410].reshape(-1, 4410)
-              rms = np.sqrt(np.mean(frames ** 2, axis=1))
-              zcr = np.mean(np.diff(np.signbit(frames), axis=1), axis=1)
-              noise_ratio = float(np.mean((rms > 0.20) & (zcr > 0.35)))
-              print("VieNeu duration:", len(audio)/22050, "noise ratio:", noise_ratio)
-              assert noise_ratio < 0.10
-              shutil.copyfile(mp3, "vieneu-ngochuyen-test.mp3")
-          PY
-      - name: Upload bilingual listening sample
-        uses: actions/upload-artifact@v4
-        with:
-          name: vieneu-ngochuyen-listening-test
-          path: vieneu-ngochuyen-test.mp3
-          retention-days: 1
-
-

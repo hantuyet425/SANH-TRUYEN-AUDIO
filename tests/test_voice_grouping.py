@@ -17,8 +17,13 @@ class VoiceGroupingTests(unittest.TestCase):
     def test_voice_policy_preserves_other_cloud_voices(self):
         for voice in EDGES:
             self.assertEqual(run_job.chapters_per_group_for_voice(voice), 1)
-        for voice in (run_job.PIPER_VOICE, run_job.VIENEU_VOICE, run_job.CUSTOM_VIENEU_VOICE, 'vieneu-ngochuyen'):
+        for voice in (run_job.PIPER_VOICE,):
             self.assertEqual(run_job.chapters_per_group_for_voice(voice), 2)
+
+    def test_removed_voices_are_rejected_before_job_preparation(self):
+        for voice in ('vieneu-ngochuyen', 'vieneu-ngochuyen-v2', 'vieneu-giong-rieng', 'korvatts'):
+            with self.subTest(voice=voice), self.assertRaises(RuntimeError):
+                run_job.normalize_voice(voice)
 
     def test_prepare_synthesis_and_merge_use_same_single_chapter_groups(self):
         for voice in EDGES:
@@ -58,3 +63,4 @@ class VoiceGroupingTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'at most 256 matrix jobs'):
             run_job.build_segment_matrix(source, 1)
         self.assertEqual(len(run_job.build_segment_matrix(source.rsplit('\n\n', 1)[0], 1)['include']), 256)
+

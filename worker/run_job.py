@@ -3,7 +3,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import math
 import os
 import re
 import subprocess
@@ -19,13 +18,7 @@ MAX_CONCURRENT_SEGMENTS = 4  # Legacy in-process path
 DEFAULT_MAX_PARALLEL_JOBS = 50  # GitHub Actions per-group matrix
 CHAPTERS_PER_GROUP = 2
 PIPER_VOICE = "piper-ngochuyen"
-VIENEU_VOICE = "vieneu-ngochuyen-v2"
-CUSTOM_VIENEU_VOICE = "vieneu-giong-rieng"
-CUSTOM_VIENEU_PRESET = Path(__file__).resolve().parents[1] / "voices" / "giong-rieng.vieneu.json"
-NGOC_HUYEN_VIENEU_PRESET = Path(__file__).resolve().parents[1] / "voices" / "ngoc-huyen-v2.vieneu.json"
-SUPPORTED_VOICES = {"vi-VN-NamMinhNeural", "vi-VN-HoaiMyNeural", PIPER_VOICE, VIENEU_VOICE, CUSTOM_VIENEU_VOICE}
-# Accept requests from an already-running desktop app, but use only the new voice.
-VOICE_ALIASES = {"vieneu-ngochuyen": VIENEU_VOICE}
+SUPPORTED_VOICES = {"vi-VN-NamMinhNeural", "vi-VN-HoaiMyNeural", PIPER_VOICE}
 MAX_SEGMENT_CHARACTERS = 5000
 TTS_RETRY_ATTEMPTS = 5
 TTS_RETRY_BASE_DELAY_SECONDS = 3
@@ -37,7 +30,7 @@ CHAPTER_RE = re.compile(
 
 def normalize_voice(value: Any) -> str:
     requested = str(value or "vi-VN-NamMinhNeural").strip()
-    voice = VOICE_ALIASES.get(requested, requested)
+    voice = requested
     if voice not in SUPPORTED_VOICES:
         raise RuntimeError(
             f"Mã giọng không được hỗ trợ: {requested[:80]!r}. "
@@ -52,10 +45,8 @@ def chapters_per_group_for_voice(value: Any) -> int:
 
 
 def voice_runtime_flags(value: Any) -> dict[str, bool]:
-    """Use the same normalization for dependency installation and synthesis."""
-    voice = normalize_voice(value)
-    return {"piper": voice == PIPER_VOICE, "vieneu": voice == VIENEU_VOICE,
-            "custom_vieneu": voice == CUSTOM_VIENEU_VOICE}
+    """Only the restored Piper voice requires a local synthesis runtime."""
+    return {"piper": normalize_voice(value) == PIPER_VOICE}
 
 
 def read_payload(path: Path) -> dict[str, Any]:
@@ -286,15 +277,44 @@ def rate_string(rate: float) -> str:
 
 
 def piper_input(text: str, limit: int = 600) -> str:
-    """Normalize typography without inventing sentence breaks at fixed offsets."""
-    try:
-        from worker.piper_speech import normalize_text
-    except ModuleNotFoundError:
-        from piper_speech import normalize_text
-    normalized = normalize_text(text)
-    if not any(c.isalnum() for c in normalized):
+    """Use bounded utterances and the desktop engine's typography normalization."""
+    text = unicodedata.normalize("NFC", text)
+    text = text.translate(str.maketrans({"。": ".", "！": "!", "？": "?", "，": ",",
+                                       "、": ",", "；": ";", "：": ":"}))
+    text = re.sub(r"(?<=\d)[ \t]*[-‐‑–—][ \t]*(?=\d)", " đến ", text)
+    text = re.sub(r"(?<![\w])[-−](?=\d)", " âm ", text)
+    text = re.sub(r"(?<=\w)[ \t]*[-‐‑]+[ \t]*(?=\w)", " ", text)
+    text = re.sub(r"(?m)^[ \t]*[-‐‑–—]+[ \t]*", "", text)
+    text = re.sub(r"[-‐‑–—]+", ", ", text)
+    text = re.sub(r'[【】\[\]{}()〈〉《》「」『』“”„«»"]', " ", text)
+    text = re.sub(r"(?<!\w)['‘’]+|['‘’]+(?!\w)", " ", text)
+    text = re.sub(r"(?<=\d)[ \t]*%", " phần trăm", text)
+    text = re.sub(r"(?<=\d)[ \t]*/[ \t]*(?=\d)", " trên ", text)
+    text = re.sub(r"×[ \t]*(?=\d)", " nhân ", text)
+    text = re.sub(r"[→⇒]", " thành ", text)
+    text = re.sub(r"(?:\.{2,}|…+)", ".", text)
+    text = re.sub(r"[!?]{2,}", lambda m: m.group()[0], text)
+    text = re.sub(r"[~～*#_•◆★☆|`\\]", " ", text)
+    lines = [" ".join(line.split()) for line in text.splitlines()]
+    text = "\n".join(line for line in lines if any(c.isalnum() for c in line)).strip()
+    parts = []
+    while len(text) > limit:
+        window = text[:limit + 1]
+        breaks = [m.end() for m in re.finditer(r"(?:[.!?;:]\s+|\n+)", window)
+                  if limit // 2 <= m.end() <= limit]
+        cut = breaks[-1] if breaks else max(window.rfind(" ", 0, limit + 1),
+                                              window.rfind("\n", 0, limit + 1))
+        if cut <= 0:
+            cut = limit
+            while cut > 1 and unicodedata.combining(text[cut]):
+                cut -= 1
+        parts.append(" ".join(text[:cut].split()))
+        text = text[cut:].strip()
+    if text:
+        parts.append(" ".join(text.split()))
+    if not parts:
         raise RuntimeError("Piper input is empty after typography normalization.")
-    return normalized + "\n"
+    return "\n".join(parts) + "\n"
 
 
 def synthesize_piper(text: str, rate: str, output: Path) -> None:
@@ -302,10 +322,6 @@ def synthesize_piper(text: str, rate: str, output: Path) -> None:
     model = Path(os.environ.get("PIPER_MODEL_PATH", "models/ngochuyennew.onnx"))
     if not model.is_file() or not Path(str(model) + ".json").is_file():
         raise RuntimeError("Piper model/config missing; provision the verified model first.")
-    try:
-        from worker.piper_speech import mp3_filter
-    except ModuleNotFoundError:
-        from piper_speech import mp3_filter
     speed = 1.0 + int(rate.rstrip("%")) / 100.0
     output.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="sanh-piper-") as tmp:
@@ -314,10 +330,13 @@ def synthesize_piper(text: str, rate: str, output: Path) -> None:
         source = root / "speech.txt"
         source.write_text(piper_input(text), encoding="utf-8")
         import sys
+        # Piper 1.3.0 computes silence bytes as int(rate * seconds * 2).
+        # At 22050 Hz, 0.25 gives 11025 bytes and misaligns 16-bit PCM.
+        # 0.24 gives 10584 bytes (5292 whole samples), preserving alignment.
         subprocess.run(
-            [sys.executable, str(Path(__file__).with_name("piper_speech.py")),
-             "--model", str(model.resolve()), "--input", str(source),
-             "--output", str(wav), "--speed", str(speed)],
+            [sys.executable, "-m", "piper", "--model", str(model.resolve()),
+             "-f", str(wav), "--length-scale", str(1.0 / speed),
+             "--sentence-silence", "0.24", "--input-file", str(source)],
             check=True,
         )
         if not wav.is_file() or wav.stat().st_size <= 44:
@@ -325,7 +344,7 @@ def synthesize_piper(text: str, rate: str, output: Path) -> None:
         encoded = root / "speech.mp3"
         subprocess.run(
             ["ffmpeg", "-hide_banner", "-loglevel", "error", "-xerror", "-y",
-             "-i", str(wav), "-af", mp3_filter(speed), "-ac", "1", "-ar", "22050",
+             "-i", str(wav), "-ac", "1", "-ar", "22050",
              "-c:a", "libmp3lame", "-b:a", "128k", str(encoded)],
             check=True,
         )
@@ -335,94 +354,14 @@ def synthesize_piper(text: str, rate: str, output: Path) -> None:
         shutil.copyfile(encoded, output)
 
 
-def load_custom_vieneu_voice(path: Path | None = None) -> dict[str, Any]:
-    """Validate the enrolled voice. Never substitute a built-in voice on failure."""
-    path = CUSTOM_VIENEU_PRESET if path is None else Path(path)
-    try:
-        if path.stat().st_size > 48_000:
-            raise ValueError("Preset is too large")
-        data = json.loads(path.read_text(encoding="utf-8"))
-        if data.get("schema_version") != 1 or data.get("engine") != "vieneu-v3turbo":
-            raise ValueError("Unsupported preset format")
-        voice = data["voice"]
-        embedding, codes = voice["speaker_emb"], voice["codes"]
-        if not isinstance(embedding, list) or len(embedding) != 192:
-            raise ValueError("Invalid speaker embedding size")
-        if any(isinstance(x, bool) or not isinstance(x, (int, float)) or not math.isfinite(x) for x in embedding):
-            raise ValueError("Invalid speaker embedding values")
-        if not any(x != 0 for x in embedding):
-            raise ValueError("Empty speaker embedding")
-        if not isinstance(codes, list) or not 1 <= len(codes) <= 400:
-            raise ValueError("Invalid reference code length")
-        if any(not isinstance(row, list) or len(row) != 16 or
-               any(type(x) is not int or not 0 <= x < 1024 for x in row) for row in codes):
-            raise ValueError("Invalid reference codes")
-        return voice
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
-        raise RuntimeError("Giọng VieNeu: preset thiếu hoặc không hợp lệ; hãy cập nhật worker.") from exc
 
 
-def synthesize_vieneu(text: str, rate: str, output: Path, *, custom_voice: bool = False) -> None:
-    """Use only the selected enrolled voice; no legacy built-in preset lookup."""
-    preset = load_custom_vieneu_voice(CUSTOM_VIENEU_PRESET if custom_voice else NGOC_HUYEN_VIENEU_PRESET)
-    import shutil
-    import numpy as np
-    import soundfile as sf
-    from vieneu import Vieneu
 
-    speed = 1.0 + int(rate.rstrip("%")) / 100.0
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="sanh-vieneu-") as tmp:
-        root = Path(tmp)
-        tts = Vieneu(mode="v3turbo", backend="onnx", precision="fp32")
-        selected_voice = {
-            **preset,
-            "speaker_emb": np.asarray(preset["speaker_emb"], dtype=np.float32),
-            "codes": np.asarray(preset["codes"], dtype=np.int64),
-        }
-        print("VieNeu preset: Giọng riêng" if custom_voice else "VieNeu preset: Ngọc Huyền mới", flush=True)
-        wav = root / "speech.wav"
-        # Keep foreign names unmodified; VieNeu's bilingual phonemizer handles them.
-        chunks = split_text(unicodedata.normalize("NFC", text), max_chars=900)
-        if not chunks:
-            raise RuntimeError("No spoken text for VieNeu.")
-        with sf.SoundFile(str(wav), mode="w", samplerate=48000,
-                          channels=1, subtype="PCM_16") as stream:
-            for index, chunk in enumerate(chunks, 1):
-                options = {"max_chars": 180, "apply_watermark": False}
-                samples = np.asarray(tts.infer(chunk, voice=selected_voice,
-                                               **options), dtype=np.float32).reshape(-1)
-                if samples.size < 4800 or not np.isfinite(samples).all():
-                    raise RuntimeError(f"VieNeu returned invalid audio in chunk {index}.")
-                peak = float(np.max(np.abs(samples)))
-                if peak < 1e-5:
-                    raise RuntimeError(f"VieNeu returned silent audio in chunk {index}.")
-                if peak > 0.95:
-                    samples *= 0.95 / peak
-                if index > 1:
-                    stream.write(np.zeros(11520, dtype=np.float32))
-                stream.write(samples)
-                print(f"VieNeu chunk {index}/{len(chunks)} complete", flush=True)
-        # atempo preserves pitch; speed is independent of voice identity.
-        encoded = root / "speech.mp3"
-        subprocess.run(
-            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-xerror", "-y",
-             "-i", str(wav), "-af", f"atempo={speed}", "-ac", "1", "-ar", "48000",
-             "-c:a", "libmp3lame", "-b:a", "128k", str(encoded)], check=True,
-        )
-        if not encoded.is_file() or not encoded.stat().st_size:
-            raise RuntimeError("VieNeu MP3 encoding failed.")
-        shutil.copyfile(encoded, output)
+
 
 
 async def synthesize_chunk(text: str, voice: str, rate: str, output: Path) -> None:
     voice = normalize_voice(voice)
-    if voice == CUSTOM_VIENEU_VOICE:
-        await asyncio.to_thread(synthesize_vieneu, text, rate, output, custom_voice=True)
-        return
-    if voice == VIENEU_VOICE:
-        await asyncio.to_thread(synthesize_vieneu, text, rate, output)
-        return
     if voice == PIPER_VOICE:
         await asyncio.to_thread(synthesize_piper, text, rate, output)
         return
@@ -823,10 +762,6 @@ def main() -> None:
         raise RuntimeError("Job ID mismatch.")
 
     if args.prepare_matrix:
-        if payload.get("voice") == CUSTOM_VIENEU_VOICE:
-            load_custom_vieneu_voice()
-        elif payload.get("voice") == VIENEU_VOICE:
-            load_custom_vieneu_voice(NGOC_HUYEN_VIENEU_PRESET)
         output_path = os.environ.get("GITHUB_OUTPUT")
         group_size = chapters_per_group_for_voice(payload.get("voice"))
         summary = write_segment_matrix_outputs(payload["text"], output_path, group_size)
@@ -881,4 +816,5 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+
 
