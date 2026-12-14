@@ -40,11 +40,12 @@ concurrency:
 jobs:
   prepare:
     name: Prepare segment list
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     outputs:
       segment_matrix: ${{ steps.plan.outputs.segment_matrix }}
       segment_count: ${{ steps.plan.outputs.segment_count }}
+      piper: ${{ steps.plan.outputs.piper }}
     steps:
       - name: Checkout worker
         uses: actions/checkout@v4
@@ -57,7 +58,7 @@ jobs:
           python-version: "3.11"
 
       - name: Install worker dependencies
-        run: python -m pip install --disable-pip-version-check -r requirements.txt
+        run: python -m pip install --disable-pip-version-check --timeout 30 --retries 2 -r requirements.txt
 
       - name: Fetch plain JSON job payload
         env:
@@ -89,6 +90,38 @@ jobs:
             --payload work/input/payload.json \
             --output work/plan \
             --prepare-matrix
+          python - <<'PY'
+          import os
+          from pathlib import Path
+          from worker.run_job import read_payload, voice_runtime_flags
+          flags = voice_runtime_flags(read_payload(Path("work/input/payload.json")).get("voice"))
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
+              stream.write("piper=" + str(flags["piper"]).lower() + "\n")
+          PY
+
+      - name: Restore original Piper model cache once
+        if: steps.plan.outputs.piper == 'true'
+        uses: actions/cache@v4
+        with:
+          path: models
+          key: piper-ngochuyen-original-88bc2147-c5d8d0f6-v2
+
+      - name: Download and verify shared Piper model
+        if: steps.plan.outputs.piper == 'true'
+        timeout-minutes: 5
+        run: python tools/prepare_piper_model.py --output models
+
+      - name: Share verified Piper model with chapter jobs
+        if: steps.plan.outputs.piper == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: piper-model-${{ inputs.job_id }}
+          path: |
+            models/ngochuyennew.onnx
+            models/ngochuyennew.onnx.json
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
 
       - name: Upload source payload for chapter group jobs
         uses: actions/upload-artifact@v4
@@ -101,7 +134,7 @@ jobs:
   synthesize:
     needs: prepare
     name: TTS ${{ matrix.segment_label }}/${{ needs.prepare.outputs.segment_count }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 360
     strategy:
       fail-fast: false
@@ -120,7 +153,7 @@ jobs:
           python-version: "3.11"
 
       - name: Install worker dependencies
-        run: python -m pip install --disable-pip-version-check -r requirements.txt
+        run: python -m pip install --disable-pip-version-check --timeout 30 --retries 2 -r requirements.txt
 
       - name: Download source payload
         uses: actions/download-artifact@v4
@@ -128,42 +161,29 @@ jobs:
           name: audio-payload-${{ inputs.job_id }}
           path: work/input
 
-      - name: Check requested voice
-        id: voice
-        run: |
-          python - <<'PY'
-          import os
-          from pathlib import Path
-          from worker.run_job import normalize_voice, read_payload, voice_runtime_flags
-          payload = read_payload(Path("work/input/payload.json"))
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
-              for name, enabled in voice_runtime_flags(payload.get("voice")).items():
-                  f.write(name + "=" + str(enabled).lower() + "\n")
-          print("Selected voice:", normalize_voice(payload.get("voice")))
-          PY
-
-      - name: Restore verified Piper model
-        if: steps.voice.outputs.piper == 'true'
-        uses: actions/cache@v4
+      - name: Download shared original Piper model
+        if: needs.prepare.outputs.piper == 'true'
+        uses: actions/download-artifact@v4
         with:
+          name: piper-model-${{ inputs.job_id }}
           path: models
-          key: piper-ngochuyen-original-88bc2147-c5d8d0f6-v2
 
-      - name: Install Piper and verify model
-        if: steps.voice.outputs.piper == 'true'
+      - name: Install Piper runtime
+        if: needs.prepare.outputs.piper == 'true'
+        timeout-minutes: 5
+        run: python -m pip install --disable-pip-version-check --timeout 30 --retries 2 piper-tts==1.3.0
+
+      - name: Verify shared Piper model
+        if: needs.prepare.outputs.piper == 'true'
+        run: python tools/prepare_piper_model.py --output models --verify-only
+
+      - name: Set up MP3 encoder without apt
+        timeout-minutes: 3
         run: |
-          python -m pip install --disable-pip-version-check piper-tts==1.3.0
-          command -v ffmpeg >/dev/null || (sudo apt-get update && sudo apt-get install -y ffmpeg)
-          mkdir -p models
-          BASE=https://huggingface.co/nmh19xx/mhtools-piper-voices/resolve/main
-          if [ ! -f models/ngochuyennew.onnx ]; then
-            curl --fail --location --retry 3 --output models/ngochuyennew.onnx "$BASE/ngochuyennew.onnx"
+          if ! command -v ffmpeg >/dev/null; then
+            python -m pip install --disable-pip-version-check --timeout 30 --retries 2 imageio-ffmpeg==0.6.0
+            python tools/setup_ffmpeg.py
           fi
-          if [ ! -f models/ngochuyennew.onnx.json ]; then
-            curl --fail --location --retry 3 --output models/ngochuyennew.onnx.json "$BASE/ngochuyennew.onnx.json"
-          fi
-          echo '88bc21477831dd99759cff164f0ab270e258faf435d01741f0211ff8620255e2  models/ngochuyennew.onnx' | sha256sum -c -
-          echo 'c5d8d0f6564925f7b5933a6baf2dcb1529dd06fb6922da4a13ca3d6e7f09a26c  models/ngochuyennew.onnx.json' | sha256sum -c -
 
       - name: Synthesize chapter group into one MP3
         env:
@@ -186,7 +206,7 @@ jobs:
   merge:
     name: Merge audiobook
     needs: [prepare, synthesize]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - name: Checkout worker
@@ -199,13 +219,16 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Install audio system dependency
+      - name: Set up MP3 encoder without apt
+        timeout-minutes: 3
         run: |
-          sudo apt-get update
-          sudo apt-get install -y ffmpeg
+          if ! command -v ffmpeg >/dev/null; then
+            python -m pip install --disable-pip-version-check --timeout 30 --retries 2 imageio-ffmpeg==0.6.0
+            python tools/setup_ffmpeg.py
+          fi
 
       - name: Install worker dependencies
-        run: python -m pip install --disable-pip-version-check -r requirements.txt
+        run: python -m pip install --disable-pip-version-check --timeout 30 --retries 2 -r requirements.txt
 
       - name: Download source payload
         uses: actions/download-artifact@v4
@@ -246,7 +269,7 @@ jobs:
     name: Clean temporary job input branch
     if: always()
     needs: [prepare, synthesize, merge]
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Delete temporary job input branch
         env:
