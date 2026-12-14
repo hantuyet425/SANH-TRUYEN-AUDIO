@@ -15,3 +15,5 @@ Exported models are tested using an isolated Piper 1.3.0 runtime and the same sp
 Local validation covers notebook syntax and dataset helper tests. GPU execution and speech quality must be verified in Colab; no trained model is included in this repository.
 
 If Colab refuses a GPU because of usage limits, [prepare the data on CPU](https://colab.research.google.com/github/hantuyet425/SANH-TRUYEN-AUDIO/blob/main/colab/Prepare_NHnew_Data_CPU.ipynb). This uses the same Whisper model with CPU int8, saves the source ZIP and prepared dataset to Drive, and does not train or export a voice. When a GPU becomes available, use the training notebook with the same RUN_NAME to restore the dataset.
+
+Each training session has a fresh six-hour budget, checked at epoch boundaries. Resuming a checkpoint starts a new session budget, while retaining the optimizer, epoch and learning-rate progress. This avoids restoring an exhausted cumulative Lightning timer and stopping immediately after resuming.
