@@ -1,0 +1,42 @@
+name: Clean temporary audio Releases
+
+on:
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sanh-audio-release-cleanup
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    name: Remove expired generated draft audiobooks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Delete only generated audio drafts older than 24 hours
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          # Snapshot all pages before deleting so pagination is not shifted mid-list.
+          gh api --paginate "repos/${GH_REPOSITORY}/releases?per_page=100" > "$RUNNER_TEMP/audio-releases.json"
+          jq -sr '
+            .[][] |
+            select(.draft == true) |
+            select((.tag_name // "") | test("^sanh-audio-[0-9]+-au[1-9][0-9]*$")) |
+            select((.body // "") | startswith("SANH_AUDIO_V1\n")) |
+            select(([.created_at, (.assets[]? | .updated_at // .created_at)] |
+              map(select(. != null) | fromdateiso8601) | max) < (now - 86400)) |
+            .id
+          ' "$RUNNER_TEMP/audio-releases.json" | while read -r id; do
+            if [ -n "$id" ]; then
+              gh api -X DELETE "repos/${GH_REPOSITORY}/releases/$id"
+              echo "Removed expired generated draft release $id"
+            fi
+          done

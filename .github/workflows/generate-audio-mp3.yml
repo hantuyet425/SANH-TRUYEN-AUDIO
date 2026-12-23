@@ -255,13 +255,48 @@ jobs:
             --max-parallel "${{ inputs.max_parallel }}" \
             --output-name "au${AUDIO_INDEX}.mp3"
 
-      - name: Upload completed audiobook MP3
+      - name: Store completed MP3 in a private draft GitHub Release
+        id: release
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPOSITORY: ${{ github.repository }}
+          JOB_ID: ${{ inputs.job_id }}
+        run: |
+          set -euo pipefail
+          mp3="work/result/au${GITHUB_RUN_NUMBER}.mp3"
+          tag="sanh-audio-${GITHUB_RUN_ID}-au${GITHUB_RUN_NUMBER}"
+          test -s "$mp3"
+          # GitHub Release assets must be smaller than 2 GiB.
+          size="$(stat -c %s "$mp3")"
+          if [ "$size" -ge 2147483648 ]; then
+            echo "::warning::MP3 exceeds the Release asset limit; use the ZIP fallback."
+            exit 1
+          fi
+          # Retry/re-run safely, without touching any unrelated release.
+          existing="$(gh api --paginate "repos/${GH_REPOSITORY}/releases?per_page=100" |
+            jq -cs --arg tag "$tag" '[.[][] | select(.tag_name == $tag)]')"
+          if [ "$(jq 'length' <<< "$existing")" -gt 0 ]; then
+            id="$(jq -r '.[] | select(.draft == true and ((.body // "") | startswith("SANH_AUDIO_V1\n"))) | .id' <<< "$existing")"
+            if [ -z "$id" ] || [ "$(jq 'length' <<< "$existing")" -ne 1 ]; then
+              echo "::error::Release tag conflict; refusing to overwrite unrelated release."
+              exit 1
+            fi
+            gh api -X DELETE "repos/${GH_REPOSITORY}/releases/$id"
+          fi
+          notes="$(printf 'SANH_AUDIO_V1\nRun: %s\nJob: %s\nTemporary draft audiobook; do not publish.\n' "$GITHUB_RUN_ID" "$JOB_ID")"
+          gh release create "$tag" "$mp3" --repo "$GH_REPOSITORY" --draft \
+            --target "$GITHUB_SHA" --title "AU${GITHUB_RUN_NUMBER}" --notes "$notes"
+
+      - name: Upload completed audiobook ZIP fallback if Release unavailable
+        if: steps.release.outcome == 'failure'
         uses: actions/upload-artifact@v4
         with:
           name: au${{ github.run_number }}
           path: |
             work/result/au${{ github.run_number }}.mp3
             work/result/manifest.json
+          compression-level: 0
           if-no-files-found: error
           retention-days: 1
 
