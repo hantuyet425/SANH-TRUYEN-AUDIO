@@ -46,6 +46,7 @@ jobs:
       segment_matrix: ${{ steps.plan.outputs.segment_matrix }}
       segment_count: ${{ steps.plan.outputs.segment_count }}
       piper: ${{ steps.plan.outputs.piper }}
+      vieneu: ${{ steps.plan.outputs.vieneu }}
     steps:
       - name: Checkout worker
         uses: actions/checkout@v4
@@ -97,6 +98,7 @@ jobs:
           flags = voice_runtime_flags(read_payload(Path("work/input/payload.json")).get("voice"))
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
               stream.write("piper=" + str(flags["piper"]).lower() + "\n")
+              stream.write("vieneu=" + str(flags["vieneu"]).lower() + "\n")
           PY
 
       - name: Restore original Piper model cache once
@@ -122,6 +124,27 @@ jobs:
           compression-level: 0
           if-no-files-found: error
           retention-days: 1
+
+      - name: Validate private Truyen Doc Viet profile
+        if: steps.plan.outputs.vieneu == 'true'
+        env:
+          TDV_VIENEU_PROFILE: ${{ secrets.TDV_VIENEU_PROFILE }}
+        run: python -m worker.vieneu_tdv --validate-profile
+
+      - name: Cache public VieNeu v3 Turbo model once
+        if: steps.plan.outputs.vieneu == 'true'
+        id: tdv-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/huggingface/hub
+          key: vieneu-3.9.1-v3turbo-onnx-fp32-v1
+
+      - name: Download public VieNeu model for all chapter jobs
+        if: steps.plan.outputs.vieneu == 'true' && steps.tdv-cache.outputs.cache-hit != 'true'
+        timeout-minutes: 20
+        run: |
+          python -m pip install --disable-pip-version-check --timeout 60 --retries 2 -r requirements-vieneu.txt
+          python -m worker.vieneu_tdv --warm-model
 
       - name: Upload source payload for chapter group jobs
         uses: actions/upload-artifact@v4
@@ -177,6 +200,18 @@ jobs:
         if: needs.prepare.outputs.piper == 'true'
         run: python tools/prepare_piper_model.py --output models --verify-only
 
+      - name: Restore public VieNeu v3 Turbo model cache
+        if: needs.prepare.outputs.vieneu == 'true'
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/huggingface/hub
+          key: vieneu-3.9.1-v3turbo-onnx-fp32-v1
+
+      - name: Install VieNeu v3 Turbo runtime
+        if: needs.prepare.outputs.vieneu == 'true'
+        timeout-minutes: 15
+        run: python -m pip install --disable-pip-version-check --timeout 60 --retries 2 -r requirements-vieneu.txt
+
       - name: Set up MP3 encoder without apt
         timeout-minutes: 3
         run: |
@@ -186,9 +221,22 @@ jobs:
           fi
 
       - name: Synthesize chapter group into one MP3
+        if: needs.prepare.outputs.vieneu != 'true'
         env:
           JOB_ID: ${{ inputs.job_id }}
           SEGMENT_INDEX: ${{ matrix.segment_index }}
+        run: |
+          python worker/run_job.py \
+            --payload work/input/payload.json \
+            --output work/segment \
+            --segment-index "$SEGMENT_INDEX"
+
+      - name: Synthesize Truyen Doc Viet chapter group into one MP3
+        if: needs.prepare.outputs.vieneu == 'true'
+        env:
+          JOB_ID: ${{ inputs.job_id }}
+          SEGMENT_INDEX: ${{ matrix.segment_index }}
+          TDV_VIENEU_PROFILE: ${{ secrets.TDV_VIENEU_PROFILE }}
         run: |
           python worker/run_job.py \
             --payload work/input/payload.json \

@@ -18,7 +18,8 @@ MAX_CONCURRENT_SEGMENTS = 4  # Legacy in-process path
 DEFAULT_MAX_PARALLEL_JOBS = 50  # GitHub Actions per-group matrix
 CHAPTERS_PER_GROUP = 2
 PIPER_VOICE = "piper-ngochuyen"
-SUPPORTED_VOICES = {"vi-VN-NamMinhNeural", "vi-VN-HoaiMyNeural", PIPER_VOICE}
+VIENEU_TDV_VOICE = "vieneu-truyendocviet"
+SUPPORTED_VOICES = {"vi-VN-NamMinhNeural", "vi-VN-HoaiMyNeural", PIPER_VOICE, VIENEU_TDV_VOICE}
 MAX_SEGMENT_CHARACTERS = 5000
 TTS_RETRY_ATTEMPTS = 5
 TTS_RETRY_BASE_DELAY_SECONDS = 3
@@ -45,8 +46,9 @@ def chapters_per_group_for_voice(value: Any) -> int:
 
 
 def voice_runtime_flags(value: Any) -> dict[str, bool]:
-    """Only the restored Piper voice requires a local synthesis runtime."""
-    return {"piper": normalize_voice(value) == PIPER_VOICE}
+    """Select optional local runtimes without changing existing voice routing."""
+    voice = normalize_voice(value)
+    return {"piper": voice == PIPER_VOICE, "vieneu": voice == VIENEU_TDV_VOICE}
 
 
 def read_payload(path: Path) -> dict[str, Any]:
@@ -364,6 +366,13 @@ async def synthesize_chunk(text: str, voice: str, rate: str, output: Path) -> No
     voice = normalize_voice(voice)
     if voice == PIPER_VOICE:
         await asyncio.to_thread(synthesize_piper, text, rate, output)
+        return
+    if voice == VIENEU_TDV_VOICE:
+        if __package__:
+            from .vieneu_tdv import synthesize_vieneu
+        else:
+            from vieneu_tdv import synthesize_vieneu
+        await asyncio.to_thread(synthesize_vieneu, text, rate, output)
         return
     last_error: Exception | None = None
     for attempt in range(TTS_RETRY_ATTEMPTS):
