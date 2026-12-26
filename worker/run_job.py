@@ -18,8 +18,10 @@ MAX_CONCURRENT_SEGMENTS = 4  # Legacy in-process path
 DEFAULT_MAX_PARALLEL_JOBS = 50  # GitHub Actions per-group matrix
 CHAPTERS_PER_GROUP = 2
 PIPER_VOICE = "piper-ngochuyen"
-VIENEU_TDV_VOICE = "vieneu-truyendocviet"
-SUPPORTED_VOICES = {"vi-VN-NamMinhNeural", "vi-VN-HoaiMyNeural", PIPER_VOICE, VIENEU_TDV_VOICE}
+PIPER_TDV_VOICE = "piper-truyendocviet"
+# Backward-compatible identifier for existing desktop app; routes only to the new Piper voice.
+TDV_LEGACY_ID = "vieneu-truyendocviet"
+SUPPORTED_VOICES = {"vi-VN-NamMinhNeural", "vi-VN-HoaiMyNeural", PIPER_VOICE, PIPER_TDV_VOICE}
 MAX_SEGMENT_CHARACTERS = 5000
 TTS_RETRY_ATTEMPTS = 5
 TTS_RETRY_BASE_DELAY_SECONDS = 3
@@ -31,7 +33,7 @@ CHAPTER_RE = re.compile(
 
 def normalize_voice(value: Any) -> str:
     requested = str(value or "vi-VN-NamMinhNeural").strip()
-    voice = requested
+    voice = PIPER_TDV_VOICE if requested == TDV_LEGACY_ID else requested
     if voice not in SUPPORTED_VOICES:
         raise RuntimeError(
             f"Mã giọng không được hỗ trợ: {requested[:80]!r}. "
@@ -48,7 +50,7 @@ def chapters_per_group_for_voice(value: Any) -> int:
 def voice_runtime_flags(value: Any) -> dict[str, bool]:
     """Select optional local runtimes without changing existing voice routing."""
     voice = normalize_voice(value)
-    return {"piper": voice == PIPER_VOICE, "vieneu": voice == VIENEU_TDV_VOICE}
+    return {"piper": voice in {PIPER_VOICE, PIPER_TDV_VOICE}, "tdv_piper": voice == PIPER_TDV_VOICE}
 
 
 def read_payload(path: Path) -> dict[str, Any]:
@@ -319,9 +321,9 @@ def piper_input(text: str, limit: int = 600) -> str:
     return "\n".join(parts) + "\n"
 
 
-def synthesize_piper(text: str, rate: str, output: Path) -> None:
+def synthesize_piper(text: str, rate: str, output: Path, *, model_path: Path | None = None) -> None:
     """Run Piper in a separate process, loading its model once per group."""
-    model = Path(os.environ.get("PIPER_MODEL_PATH", "models/ngochuyennew.onnx"))
+    model = model_path if model_path is not None else Path(os.environ.get("PIPER_MODEL_PATH", "models/ngochuyennew.onnx"))
     if not model.is_file() or not Path(str(model) + ".json").is_file():
         raise RuntimeError("Piper model/config missing; provision the verified model first.")
     speed = 1.0 + int(rate.rstrip("%")) / 100.0
@@ -367,12 +369,9 @@ async def synthesize_chunk(text: str, voice: str, rate: str, output: Path) -> No
     if voice == PIPER_VOICE:
         await asyncio.to_thread(synthesize_piper, text, rate, output)
         return
-    if voice == VIENEU_TDV_VOICE:
-        if __package__:
-            from .vieneu_tdv import synthesize_vieneu
-        else:
-            from vieneu_tdv import synthesize_vieneu
-        await asyncio.to_thread(synthesize_vieneu, text, rate, output)
+    if voice == PIPER_TDV_VOICE:
+        model = Path(os.environ.get("TDV_PIPER_MODEL_PATH", "models/truyendocviet.onnx"))
+        await asyncio.to_thread(synthesize_piper, text, rate, output, model_path=model)
         return
     last_error: Exception | None = None
     for attempt in range(TTS_RETRY_ATTEMPTS):

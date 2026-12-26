@@ -5,7 +5,7 @@ Public GitHub Actions worker for the SẢNH TRUYỆN Windows desktop app.
 - Receives a plain UTF-8 JSON job payload from a temporary branch.
 - Creates one audio job and MP3 per chapter for Nam Minh and Hoài My; Piper and Truyện Đọc Việt (VieNeu v3 Turbo) keep up to two consecutive chapters per group.
 - Combines any introductory narration before the first chapter with that first chapter, without adding a separate introductory job.
-- Sends each group to Vietnamese Edge TTS in one synthesis stream, or to Piper for Ngọc Huyền / VieNeu v3 Turbo for Truyện Đọc Việt. Edge TTS handles its own protocol-sized text messages inside that stream; SẢNH TRUYỆN does not create extra MP3 files for those internal messages.
+- Sends each group to Vietnamese Edge TTS in one synthesis stream, or to Piper for Ngọc Huyền and Truyện Đọc Việt. Edge TTS handles its own protocol-sized text messages inside that stream; SẢNH TRUYỆN does not create extra MP3 files for those internal messages.
 - Creates one visible GitHub Actions matrix job per chapter group, named `TTS 001/015`, `TTS 002/015`, and so on.
 - Uploads one chapter MP3 per job, then merges all chapter files in source order with FFmpeg into exactly one final `auN.mp3` file (`au1.mp3`, `au2.mp3`, `au3.mp3`, ...).
 - Publishes `auN.mp3` and `manifest.json` as the final artifact named `auN`.
@@ -71,7 +71,7 @@ python -m pip install -r requirements.txt
 
 ## Ngọc Huyền Cloud — restored original Piper
 
-Existing voices remain `piper-ngochuyen`, `vi-VN-HoaiMyNeural`, and `vi-VN-NamMinhNeural`. Previously removed VieNeu IDs are still rejected; the new Truyện Đọc Việt ID below is separate.
+Existing voices remain `piper-ngochuyen`, `vi-VN-HoaiMyNeural`, and `vi-VN-NamMinhNeural`. Previously removed unrelated VieNeu IDs remain rejected; the old Truyện Đọc Việt identifier is kept only as an alias for the new Piper engine.
 
 Ngọc Huyền uses the original `nmh19xx/mhtools-piper-voices/ngochuyennew.onnx` model (SHA-256 `88bc21477831dd99759cff164f0ab270e258faf435d01741f0211ff8620255e2`) and matching config (`c5d8d0f6564925f7b5933a6baf2dcb1529dd06fb6922da4a13ca3d6e7f09a26c`).
 
@@ -83,15 +83,12 @@ CI renders a short sample through the production entry point and uploads `ngoc-h
 
 
 
-## Truyện Đọc Việt — VieNeu v3 Turbo (sample 02)
+## Truyện Đọc Việt — Piper epoch 20
 
-New optional engine, independent of the three existing voices. It uses the approved sample 02 voice profile from the private Kaggle experiment. No voice embedding, reference recording, or sample audio is stored in Git.
+The former VieNeu route is replaced, not offered as a separate voice. The canonical ID is `piper-truyendocviet`; old desktop clients may continue sending `vieneu-truyendocviet`, which now selects Piper. This model does not change Ngọc Huyền, Nam Minh, Hoài My, rate controls, chapter grouping, or the MP3 pipeline.
 
-1. Extract `profiles/truyen_doc_viet_v3_02.json` from your private Kaggle output ZIP.
-2. Under **Settings → Secrets and variables → Actions → New repository secret**, create `TDV_VIENEU_PROFILE`. Paste the entire JSON file as its value. The worker validates the exact selected sample without printing its content. Do not put this value in a Git commit or job payload.
-3. Use **Actions → Test Truyen Doc Viet → Run workflow** to check that the engine can synthesize a short MP3. This manual test neither uploads audio nor stores the secret in cache.
-4. For production audio requests, use the new voice ID `vieneu-truyendocviet` in the normal JSON payload. Default `rate: 1.0` matches the Kaggle voice; 0.5–2.0 adjusts tempo through FFmpeg without pitch shifting. The worker uses two consecutive chapters per group and retains the same final MP3 and manifest protocol. The desktop app must expose this voice ID separately to select it from the UI.
+The trained 22,050 Hz single-speaker model and its matching configuration are public on the separate `tdv-piper-epoch20-model` branch, with an immutable commit and pinned SHA-256 hashes. No source recording, transcript, reference sample or training checkpoint is stored there. The prepare job downloads and verifies the model once and shares it only with Truyện Đọc Việt chapter jobs. Ngọc Huyền's original model and cache remain separate. No Kaggle credential is required. The previous `TDV_VIENEU_PROFILE` secret is no longer used and may be removed manually.
 
-The worker installs `vieneu==3.9.1` only for this voice, runs CPU/ONNX fp32, and caches only the public model weights. Nam Minh, Hoài My, Ngọc Huyền and the original Piper model/runtime are unchanged. A missing or incorrect secret fails closed; there is no fallback to another voice.
+Use **Actions → Benchmark Truyen Doc Viet Piper → Run workflow** for a side-by-side test of the two Piper voices with identical original text and rate, on the same runner. Only JSON metrics are uploaded; no generated test audio is uploaded by the benchmark. The repository's existing production payload and MP3 visibility caveats remain applicable.
 
-**Privacy:** The profile is private, but the existing audio workflow runs in this public repository and its story payload and audio artifacts have the exposure described above. Do not send private content or use the voice if this exposure is not acceptable. The manual test does not upload generated audio.
+Model quality is experimental: 395 automatically transcribed clips, approximately 30 minutes of reference speech, epoch 20. Confirm voice quality by listening; no guarantee that it matches the original voice.
