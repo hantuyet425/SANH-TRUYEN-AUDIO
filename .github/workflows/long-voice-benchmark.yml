@@ -1,0 +1,141 @@
+name: Long audiobook - Piper vs Edge
+on:
+  push:
+    branches: [benchmark-long-piper-edge]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  prepare-model:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    strategy:
+      fail-fast: false
+      matrix:
+        voice: [piper-hoaimy, piper-namminh]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python tools/prepare_piper_model.py --output models --voice "${{ matrix.voice }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: long-model-${{ matrix.voice }}
+          path: models/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+  synth:
+    needs: prepare-model
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      max-parallel: 12
+      matrix:
+        include:
+          - {voice: piper-hoaimy, group: 1}
+          - {voice: piper-hoaimy, group: 2}
+          - {voice: piper-namminh, group: 1}
+          - {voice: piper-namminh, group: 2}
+          - {voice: vi-VN-HoaiMyNeural, group: 1}
+          - {voice: vi-VN-HoaiMyNeural, group: 2}
+          - {voice: vi-VN-HoaiMyNeural, group: 3}
+          - {voice: vi-VN-HoaiMyNeural, group: 4}
+          - {voice: vi-VN-NamMinhNeural, group: 1}
+          - {voice: vi-VN-NamMinhNeural, group: 2}
+          - {voice: vi-VN-NamMinhNeural, group: 3}
+          - {voice: vi-VN-NamMinhNeural, group: 4}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install --disable-pip-version-check --timeout 30 --retries 2 -r requirements.txt
+      - if: startsWith(matrix.voice, 'piper-')
+        uses: actions/download-artifact@v4
+        with:
+          name: long-model-${{ matrix.voice }}
+          path: models
+      - if: startsWith(matrix.voice, 'piper-')
+        run: |
+          python -m pip install --disable-pip-version-check --timeout 30 --retries 2 piper-tts==1.3.0
+          python tools/prepare_piper_model.py --output models --verify-only --voice "${{ matrix.voice }}"
+      - name: Set up MP3 encoder without apt
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            python -m pip install --disable-pip-version-check --timeout 30 --retries 2 imageio-ffmpeg==0.6.0
+            python tools/setup_ffmpeg.py
+          fi
+      - name: Generate production chapter group and decode-check MP3
+        run: python -m tools.benchmark_long_voices synth --voice "${{ matrix.voice }}" --group "${{ matrix.group }}" --output groups
+      - uses: actions/upload-artifact@v4
+        with:
+          name: long-group-${{ matrix.voice }}-${{ matrix.group }}
+          path: groups/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+  merge:
+    needs: synth
+    if: always() && !cancelled()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        voice: [piper-hoaimy, piper-namminh, vi-VN-HoaiMyNeural, vi-VN-NamMinhNeural]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install --disable-pip-version-check --timeout 30 --retries 2 -r requirements.txt
+      - name: Set up MP3 encoder without apt
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            python -m pip install --disable-pip-version-check --timeout 30 --retries 2 imageio-ffmpeg==0.6.0
+            python tools/setup_ffmpeg.py
+          fi
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: long-group-${{ matrix.voice }}-*
+          merge-multiple: true
+          path: groups
+      - name: Validate all chapter groups, merge and check duration
+        run: python -m tools.benchmark_long_voices merge --voice "${{ matrix.voice }}" --source groups --output result
+      - uses: actions/upload-artifact@v4
+        with:
+          name: long-result-${{ matrix.voice }}
+          path: result/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+  verify-speech:
+    needs: merge
+    if: always() && !cancelled()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        voice: [piper-hoaimy, piper-namminh]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install --disable-pip-version-check --timeout 30 --retries 2 -r requirements.txt faster-whisper==1.2.1
+      - uses: actions/download-artifact@v4
+        with:
+          name: long-result-${{ matrix.voice }}
+          path: result
+      - name: Transcribe full audio and verify ordered markers
+        run: python -m tools.benchmark_long_voices asr --voice "${{ matrix.voice }}" --source result --output verification
+      - uses: actions/upload-artifact@v4
+        with:
+          name: long-verification-${{ matrix.voice }}
+          path: verification/
+          if-no-files-found: error
+          retention-days: 7
