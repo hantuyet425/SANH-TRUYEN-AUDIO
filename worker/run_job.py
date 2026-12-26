@@ -20,7 +20,12 @@ MAX_CONCURRENT_SEGMENTS = 4  # Legacy in-process path
 DEFAULT_MAX_PARALLEL_JOBS = 50  # GitHub Actions per-group matrix
 CHAPTERS_PER_GROUP = 2
 PIPER_VOICE = "piper-ngochuyen"
-SUPPORTED_VOICES = {"vi-VN-NamMinhNeural", "vi-VN-HoaiMyNeural", PIPER_VOICE}
+COMMUNITY_PIPER_MODELS = {
+    "piper-hoaimy": "hoaimy.onnx",
+    "piper-namminh": "namminh.onnx",
+}
+PIPER_VOICES = {PIPER_VOICE, *COMMUNITY_PIPER_MODELS}
+SUPPORTED_VOICES = {"vi-VN-NamMinhNeural", "vi-VN-HoaiMyNeural", *PIPER_VOICES}
 MAX_SEGMENT_CHARACTERS = 5000
 EDGE_VOICES = {"vi-VN-NamMinhNeural", "vi-VN-HoaiMyNeural"}
 EDGE_REQUEST_BYTES = 3600  # Conservative escaped UTF-8 budget below Edge's internal split limit.
@@ -53,7 +58,7 @@ def chapters_per_group_for_voice(value: Any) -> int:
 def voice_runtime_flags(value: Any) -> dict[str, bool]:
     """Select optional local runtimes without changing existing voice routing."""
     voice = normalize_voice(value)
-    return {"piper": voice == PIPER_VOICE}
+    return {"piper": voice in PIPER_VOICES}
 
 
 def read_payload(path: Path) -> dict[str, Any]:
@@ -427,6 +432,10 @@ async def synthesize_chunk(
     voice = normalize_voice(voice)
     if voice == PIPER_VOICE:
         await asyncio.to_thread(synthesize_piper, text, rate, output)
+        return
+    if voice in COMMUNITY_PIPER_MODELS:
+        await asyncio.to_thread(synthesize_piper, text, rate, output,
+                                model_path=Path("models") / COMMUNITY_PIPER_MODELS[voice])
         return
     last_error: Exception | None = None
     for attempt in range(TTS_RETRY_ATTEMPTS):

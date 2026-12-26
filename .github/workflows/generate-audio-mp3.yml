@@ -46,6 +46,8 @@ jobs:
       segment_matrix: ${{ steps.plan.outputs.segment_matrix }}
       segment_count: ${{ steps.plan.outputs.segment_count }}
       piper: ${{ steps.plan.outputs.piper }}
+      piper_voice: ${{ steps.plan.outputs.piper_voice }}
+      model_file: ${{ steps.plan.outputs.model_file }}
       effective_parallel: ${{ steps.plan.outputs.effective_parallel }}
     steps:
       - name: Checkout worker
@@ -95,27 +97,34 @@ jobs:
           python - <<'PY'
           import os
           from pathlib import Path
-          from worker.run_job import EDGE_MAX_PARALLEL_JOBS, EDGE_VOICES, normalize_voice, read_payload, voice_runtime_flags
+          from worker.run_job import COMMUNITY_PIPER_MODELS, EDGE_MAX_PARALLEL_JOBS, EDGE_VOICES, PIPER_VOICE, normalize_voice, read_payload, voice_runtime_flags
           voice = normalize_voice(read_payload(Path("work/input/payload.json")).get("voice"))
           flags = voice_runtime_flags(voice)
           requested = int(os.environ["REQUESTED_PARALLEL"])
           effective = min(requested, EDGE_MAX_PARALLEL_JOBS) if voice in EDGE_VOICES else requested
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
               stream.write("piper=" + str(flags["piper"]).lower() + "\n")
+              if flags["piper"]:
+                  model = "ngochuyennew.onnx" if voice == PIPER_VOICE else COMMUNITY_PIPER_MODELS[voice]
+                  cache_key = ("piper-ngochuyen-original-88bc2147-c5d8d0f6-v2" if voice == PIPER_VOICE
+                               else f"piper-community-{voice}-f792c6a4-v1")
+                  stream.write("piper_voice=" + voice + "\n")
+                  stream.write("model_file=" + model + "\n")
+                  stream.write("model_cache_key=" + cache_key + "\n")
               stream.write("effective_parallel=" + str(effective) + "\n")
           PY
 
-      - name: Restore original Piper model cache once
+      - name: Restore selected Piper model cache once
         if: steps.plan.outputs.piper == 'true'
         uses: actions/cache@v4
         with:
           path: models
-          key: piper-ngochuyen-original-88bc2147-c5d8d0f6-v2
+          key: ${{ steps.plan.outputs.model_cache_key }}
 
       - name: Download and verify shared Piper model
         if: steps.plan.outputs.piper == 'true'
         timeout-minutes: 5
-        run: python tools/prepare_piper_model.py --output models
+        run: python tools/prepare_piper_model.py --output models --voice "${{ steps.plan.outputs.piper_voice }}"
 
       - name: Share verified Piper model with chapter jobs
         if: steps.plan.outputs.piper == 'true'
@@ -123,8 +132,8 @@ jobs:
         with:
           name: piper-model-${{ inputs.job_id }}
           path: |
-            models/ngochuyennew.onnx
-            models/ngochuyennew.onnx.json
+            models/${{ steps.plan.outputs.model_file }}
+            models/${{ steps.plan.outputs.model_file }}.json
           compression-level: 0
           if-no-files-found: error
           retention-days: 1
@@ -167,7 +176,7 @@ jobs:
           name: audio-payload-${{ inputs.job_id }}
           path: work/input
 
-      - name: Download shared original Piper model
+      - name: Download shared selected Piper model
         if: needs.prepare.outputs.piper == 'true'
         uses: actions/download-artifact@v4
         with:
@@ -181,7 +190,7 @@ jobs:
 
       - name: Verify shared Piper model
         if: needs.prepare.outputs.piper == 'true'
-        run: python tools/prepare_piper_model.py --output models --verify-only
+        run: python tools/prepare_piper_model.py --output models --verify-only --voice "${{ needs.prepare.outputs.piper_voice }}"
 
       - name: Set up MP3 encoder without apt
         timeout-minutes: 3

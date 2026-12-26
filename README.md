@@ -71,7 +71,7 @@ python -m pip install -r requirements.txt
 
 ## Ngọc Huyền Cloud — restored original Piper
 
-Existing voices remain `piper-ngochuyen`, `vi-VN-HoaiMyNeural`, and `vi-VN-NamMinhNeural`. Removed voice IDs are rejected.
+Existing voices remain `piper-ngochuyen`, `vi-VN-HoaiMyNeural`, and `vi-VN-NamMinhNeural`. Two separate community Piper voices, `piper-hoaimy` and `piper-namminh`, are also supported. Removed voice IDs are rejected.
 
 Ngọc Huyền uses the original `nmh19xx/mhtools-piper-voices/ngochuyennew.onnx` model (SHA-256 `88bc21477831dd99759cff164f0ab270e258faf435d01741f0211ff8620255e2`) and matching config (`c5d8d0f6564925f7b5933a6baf2dcb1529dd06fb6922da4a13ca3d6e7f09a26c`).
 
@@ -80,3 +80,8 @@ The synthesis path is restored from commit `9d6bb56f0e3d3b801d4c65851291896bf041
 The app defaults NH Cloud to 1.25x. Nam Minh and Hoài My keep one chapter per matrix group; NH Cloud keeps two. Existing `auN.mp3`, history and artifact download behavior are retained.
 
 CI renders a short sample through the production entry point and uploads `ngoc-huyen-cloud-original`. Technical checks do not establish perceptual voice quality.
+
+### Hoài My Piper / Nam Minh Piper
+
+The separate selections use community models from [congchualong/piper-voices](https://huggingface.co/congchualong/piper-voices) (repository declares Apache-2.0), pinned to revision `f792c6a4e0d8c628a109d7b0b54cc4c8ec1726d2`. Both ONNX and matching JSON are independently SHA-256 verified. Models are downloaded only for the selected voice, cached independently, and shared with its chapter jobs. They use Piper 1.3.0, CPU inference, 22,050 Hz mono and 128 kbps MP3; up to two consecutive chapters per group. These community voices are not Microsoft Edge model weights; speech quality and resemblance can differ. Existing Edge voices and original Ngọc Huyền Cloud routing remain unchanged.
+
