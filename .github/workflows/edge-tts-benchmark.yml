@@ -15,6 +15,12 @@ jobs:
         with:
           python-version: "3.11"
       - run: python -m pip install --disable-pip-version-check --timeout 30 --retries 2 -r requirements.txt
+      - name: Set up FFmpeg without apt
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            python -m pip install --disable-pip-version-check --timeout 30 --retries 2 imageio-ffmpeg==0.6.0
+            python tools/setup_ffmpeg.py
+          fi
       - run: python -m unittest discover -s tests -v
   benchmark:
     runs-on: ubuntu-24.04
@@ -30,6 +36,12 @@ jobs:
         with:
           python-version: "3.11"
       - run: python -m pip install --disable-pip-version-check --timeout 30 --retries 2 -r requirements.txt
+      - name: Set up FFmpeg without apt
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            python -m pip install --disable-pip-version-check --timeout 30 --retries 2 imageio-ffmpeg==0.6.0
+            python tools/setup_ffmpeg.py
+          fi
       - name: Generate and validate final MP3
         run: python -m tools.benchmark_edge_tts --voice "${{ matrix.voice }}" --mode "${{ matrix.mode }}" --output benchmark
       - uses: actions/upload-artifact@v4

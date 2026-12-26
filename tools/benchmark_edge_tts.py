@@ -5,6 +5,8 @@ import argparse
 import asyncio
 import json
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import time
 
@@ -48,11 +50,26 @@ async def main() -> None:
     worker.merge_audio_segments(payload, groups, args.output)
     mp3 = args.output / 'au1.mp3'
     duration = worker.validate_edge_mp3(mp3)
-    probe = json.loads(subprocess.check_output(
-        ['ffprobe', '-v', 'error', '-select_streams', 'a:0', '-show_entries',
-         'stream=codec_name,sample_rate,channels,bit_rate', '-of', 'json', str(mp3)],
-        text=True,
-    ))['streams'][0]
+    if shutil.which('ffprobe'):
+        probe = json.loads(subprocess.check_output(
+            ['ffprobe', '-v', 'error', '-select_streams', 'a:0', '-show_entries',
+             'stream=codec_name,sample_rate,channels,bit_rate', '-of', 'json', str(mp3)],
+            text=True,
+        ))['streams'][0]
+    else:
+        # imageio-ffmpeg provides ffmpeg, not ffprobe; inspect stream metadata without re-encoding.
+        info = subprocess.run(
+            ['ffmpeg', '-hide_banner', '-i', str(mp3), '-map', '0:a:0',
+             '-c:a', 'copy', '-f', 'null', '-'],
+            check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        ).stderr
+        match = re.search(r'Audio: ([^,]+), (\d+) Hz, ([^,\r\n]+), [^,\r\n]+(?:, (\d+) kb/s)?', info)
+        if not match:
+            raise RuntimeError('Could not read MP3 audio stream metadata.')
+        codec, sample_rate, layout, bitrate = match.groups()
+        probe = {'codec_name': codec, 'sample_rate': sample_rate,
+                 'channels': {'mono': 1, 'stereo': 2}.get(layout),
+                 'bit_rate': str(int(bitrate) * 1000) if bitrate else None}
     result = {'voice': args.voice, 'mode': args.mode,
               'characters': sum(map(len, chapters)), 'chapter_seconds': times,
               'elapsed_seconds': round(time.monotonic() - start, 2),
