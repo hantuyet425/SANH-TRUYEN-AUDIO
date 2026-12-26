@@ -46,7 +46,6 @@ jobs:
       segment_matrix: ${{ steps.plan.outputs.segment_matrix }}
       segment_count: ${{ steps.plan.outputs.segment_count }}
       piper: ${{ steps.plan.outputs.piper }}
-      tdv_piper: ${{ steps.plan.outputs.tdv_piper }}
     steps:
       - name: Checkout worker
         uses: actions/checkout@v4
@@ -98,53 +97,28 @@ jobs:
           flags = voice_runtime_flags(read_payload(Path("work/input/payload.json")).get("voice"))
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
               stream.write("piper=" + str(flags["piper"]).lower() + "\n")
-              stream.write("tdv_piper=" + str(flags["tdv_piper"]).lower() + "\n")
           PY
 
       - name: Restore original Piper model cache once
-        if: steps.plan.outputs.piper == 'true' && steps.plan.outputs.tdv_piper != 'true'
+        if: steps.plan.outputs.piper == 'true'
         uses: actions/cache@v4
         with:
           path: models
           key: piper-ngochuyen-original-88bc2147-c5d8d0f6-v2
 
       - name: Download and verify shared Piper model
-        if: steps.plan.outputs.piper == 'true' && steps.plan.outputs.tdv_piper != 'true'
+        if: steps.plan.outputs.piper == 'true'
         timeout-minutes: 5
         run: python tools/prepare_piper_model.py --output models
 
       - name: Share verified Piper model with chapter jobs
-        if: steps.plan.outputs.piper == 'true' && steps.plan.outputs.tdv_piper != 'true'
+        if: steps.plan.outputs.piper == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: piper-model-${{ inputs.job_id }}
           path: |
             models/ngochuyennew.onnx
             models/ngochuyennew.onnx.json
-          compression-level: 0
-          if-no-files-found: error
-          retention-days: 1
-
-      - name: Restore independent TDV Piper model cache
-        if: steps.plan.outputs.tdv_piper == 'true'
-        uses: actions/cache@v4
-        with:
-          path: models
-          key: piper-truyendocviet-epoch20-16124f04-7e9a944e-v1
-
-      - name: Download and verify TDV Piper model
-        if: steps.plan.outputs.tdv_piper == 'true'
-        timeout-minutes: 6
-        run: python tools/prepare_tdv_model.py --output models
-
-      - name: Share verified TDV Piper model with chapter jobs
-        if: steps.plan.outputs.tdv_piper == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: tdv-piper-model-${{ inputs.job_id }}
-          path: |
-            models/truyendocviet.onnx
-            models/truyendocviet.onnx.json
           compression-level: 0
           if-no-files-found: error
           retention-days: 1
@@ -188,7 +162,7 @@ jobs:
           path: work/input
 
       - name: Download shared original Piper model
-        if: needs.prepare.outputs.piper == 'true' && needs.prepare.outputs.tdv_piper != 'true'
+        if: needs.prepare.outputs.piper == 'true'
         uses: actions/download-artifact@v4
         with:
           name: piper-model-${{ inputs.job_id }}
@@ -200,19 +174,8 @@ jobs:
         run: python -m pip install --disable-pip-version-check --timeout 30 --retries 2 piper-tts==1.3.0
 
       - name: Verify shared Piper model
-        if: needs.prepare.outputs.piper == 'true' && needs.prepare.outputs.tdv_piper != 'true'
+        if: needs.prepare.outputs.piper == 'true'
         run: python tools/prepare_piper_model.py --output models --verify-only
-
-      - name: Download verified TDV Piper model
-        if: needs.prepare.outputs.tdv_piper == 'true'
-        uses: actions/download-artifact@v4
-        with:
-          name: tdv-piper-model-${{ inputs.job_id }}
-          path: models
-
-      - name: Verify shared TDV Piper model
-        if: needs.prepare.outputs.tdv_piper == 'true'
-        run: python tools/prepare_tdv_model.py --output models --verify-only
 
       - name: Set up MP3 encoder without apt
         timeout-minutes: 3

@@ -18,10 +18,7 @@ MAX_CONCURRENT_SEGMENTS = 4  # Legacy in-process path
 DEFAULT_MAX_PARALLEL_JOBS = 50  # GitHub Actions per-group matrix
 CHAPTERS_PER_GROUP = 2
 PIPER_VOICE = "piper-ngochuyen"
-PIPER_TDV_VOICE = "piper-truyendocviet"
-# Backward-compatible identifier for existing desktop app; routes only to the new Piper voice.
-TDV_LEGACY_ID = "vieneu-truyendocviet"
-SUPPORTED_VOICES = {"vi-VN-NamMinhNeural", "vi-VN-HoaiMyNeural", PIPER_VOICE, PIPER_TDV_VOICE}
+SUPPORTED_VOICES = {"vi-VN-NamMinhNeural", "vi-VN-HoaiMyNeural", PIPER_VOICE}
 MAX_SEGMENT_CHARACTERS = 5000
 TTS_RETRY_ATTEMPTS = 5
 TTS_RETRY_BASE_DELAY_SECONDS = 3
@@ -33,7 +30,7 @@ CHAPTER_RE = re.compile(
 
 def normalize_voice(value: Any) -> str:
     requested = str(value or "vi-VN-NamMinhNeural").strip()
-    voice = PIPER_TDV_VOICE if requested == TDV_LEGACY_ID else requested
+    voice = requested
     if voice not in SUPPORTED_VOICES:
         raise RuntimeError(
             f"Mã giọng không được hỗ trợ: {requested[:80]!r}. "
@@ -50,7 +47,7 @@ def chapters_per_group_for_voice(value: Any) -> int:
 def voice_runtime_flags(value: Any) -> dict[str, bool]:
     """Select optional local runtimes without changing existing voice routing."""
     voice = normalize_voice(value)
-    return {"piper": voice in {PIPER_VOICE, PIPER_TDV_VOICE}, "tdv_piper": voice == PIPER_TDV_VOICE}
+    return {"piper": voice == PIPER_VOICE}
 
 
 def read_payload(path: Path) -> dict[str, Any]:
@@ -368,10 +365,6 @@ async def synthesize_chunk(text: str, voice: str, rate: str, output: Path) -> No
     voice = normalize_voice(voice)
     if voice == PIPER_VOICE:
         await asyncio.to_thread(synthesize_piper, text, rate, output)
-        return
-    if voice == PIPER_TDV_VOICE:
-        model = Path(os.environ.get("TDV_PIPER_MODEL_PATH", "models/truyendocviet.onnx"))
-        await asyncio.to_thread(synthesize_piper, text, rate, output, model_path=model)
         return
     last_error: Exception | None = None
     for attempt in range(TTS_RETRY_ATTEMPTS):

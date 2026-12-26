@@ -21,7 +21,7 @@ class VoiceGroupingTests(unittest.TestCase):
             self.assertEqual(run_job.chapters_per_group_for_voice(voice), 2)
 
     def test_removed_voices_are_rejected_before_job_preparation(self):
-        for voice in ('vieneu-ngochuyen', 'vieneu-ngochuyen-v2', 'vieneu-giong-rieng', 'korvatts'):
+        for voice in ('vieneu-ngochuyen', 'vieneu-ngochuyen-v2', 'vieneu-giong-rieng', 'korvatts', 'piper-truyendocviet', 'vieneu-truyendocviet'):
             with self.subTest(voice=voice), self.assertRaises(RuntimeError):
                 run_job.normalize_voice(voice)
 
