@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from bisect import bisect_right
 import json
 import os
 import re
@@ -11,6 +12,7 @@ import unicodedata
 import zipfile
 from pathlib import Path
 from typing import Any, Awaitable, Callable
+from xml.sax.saxutils import escape
 
 import edge_tts
 
@@ -20,6 +22,10 @@ CHAPTERS_PER_GROUP = 2
 PIPER_VOICE = "piper-ngochuyen"
 SUPPORTED_VOICES = {"vi-VN-NamMinhNeural", "vi-VN-HoaiMyNeural", PIPER_VOICE}
 MAX_SEGMENT_CHARACTERS = 5000
+EDGE_VOICES = {"vi-VN-NamMinhNeural", "vi-VN-HoaiMyNeural"}
+EDGE_REQUEST_BYTES = 3600  # Conservative escaped UTF-8 budget below Edge's internal split limit.
+EDGE_REQUEST_CONCURRENCY = 2
+EDGE_MAX_PARALLEL_JOBS = 20
 TTS_RETRY_ATTEMPTS = 5
 TTS_RETRY_BASE_DELAY_SECONDS = 3
 CHAPTER_RE = re.compile(
@@ -361,7 +367,63 @@ def synthesize_piper(text: str, rate: str, output: Path, *, model_path: Path | N
 
 
 
-async def synthesize_chunk(text: str, voice: str, rate: str, output: Path) -> None:
+def split_edge_requests(text: str, byte_limit: int = EDGE_REQUEST_BYTES) -> list[str]:
+    """Keep every character, preferring sentence endings over mid-sentence breaks."""
+    if byte_limit < 1:
+        raise ValueError("byte_limit must be positive")
+    if not text:
+        return []
+    prefix = [0]
+    for char in text:
+        prefix.append(prefix[-1] + len(escape(char).encode("utf-8")))
+    parts: list[str] = []
+    start = 0
+    while start < len(text):
+        end = bisect_right(prefix, prefix[start] + byte_limit) - 1
+        if end >= len(text):
+            parts.append(text[start:])
+            break
+        # Only split on whitespace. Prefer a sentence/paragraph break; never cut a word.
+        window = text[start:end + 1]
+        spaces = [m.end() for m in re.finditer(r"\s+", window) if m.end() <= end - start]
+        sentences = [m.end() for m in re.finditer(r'[.!?。！？…]["”’»)]*\s+|\n+', window)
+                     if m.end() <= end - start and m.end() >= (end - start) // 2]
+        cut = sentences[-1] if sentences else (spaces[-1] if spaces else 0)
+        if not cut or not _contains_spoken_content(text[start:start + cut]):
+            # An unusually long unbroken token or punctuation prefix: preserve it whole.
+            next_space = re.search(r"\s+", text[max(end, start + 1):])
+            cut = max(end, start + 1) - start + next_space.end() if next_space else len(text) - start
+        part = text[start:start + cut]
+        if not _contains_spoken_content(part) and parts:
+            parts[-1] += part
+        else:
+            parts.append(part)
+        start += cut
+    if len(parts) > 1 and not _contains_spoken_content(parts[-1]):
+        trailing = parts.pop()  # Keep trailing punctuation with the preceding speech.
+        parts[-1] += trailing
+    if len(parts) > 1 and any(not _contains_spoken_content(part) for part in parts):
+        return [text]  # Avoid a request that can only return NoAudioReceived.
+    if "".join(parts) != text:
+        raise RuntimeError("Edge request split changed source text.")
+    return parts
+
+
+def validate_edge_mp3(path: Path) -> float:
+    """Decode-check the complete file and return its audio duration in seconds."""
+    result = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-xerror",
+         "-i", str(path), "-map", "0:a:0", "-f", "s16le", "-ac", "1", "-ar", "24000", "-"],
+        check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    )
+    if not result.stdout:
+        raise RuntimeError("Edge returned MP3 without decodable audio.")
+    return len(result.stdout) / 48000
+
+
+async def synthesize_chunk(
+    text: str, voice: str, rate: str, output: Path, *, verify_audio: bool = False,
+) -> float | None:
     voice = normalize_voice(voice)
     if voice == PIPER_VOICE:
         await asyncio.to_thread(synthesize_piper, text, rate, output)
@@ -373,7 +435,7 @@ async def synthesize_chunk(text: str, voice: str, rate: str, output: Path) -> No
             await communicate.save(str(output))
             if not output.is_file() or output.stat().st_size == 0:
                 raise RuntimeError("The TTS provider returned an empty audio segment.")
-            return
+            return await asyncio.to_thread(validate_edge_mp3, output) if verify_audio else None
         except Exception as exc:
             last_error = exc
             output.unlink(missing_ok=True)
@@ -548,6 +610,43 @@ async def create_audio_shard(
     }
 
 
+async def synthesize_edge_chapter(text: str, voice: str, rate: str, output: Path) -> None:
+    """Edge only: retry short requests independently; publish a complete ordered MP3."""
+    if voice not in EDGE_VOICES:
+        raise ValueError("This optimization is only for Hoai My and Nam Minh.")
+    parts = split_edge_requests(text)
+    if len(parts) <= 1:
+        await synthesize_chunk(text, voice, rate, output)
+        return
+    with tempfile.TemporaryDirectory(prefix="sanh-edge-", dir=output.parent) as tmp:
+        root = Path(tmp)
+        paths = [root / f"part-{i:06d}.mp3" for i in range(1, len(parts) + 1)]
+        semaphore = asyncio.Semaphore(EDGE_REQUEST_CONCURRENCY)
+        print(f"Edge: {len(parts)} requests, concurrency={EDGE_REQUEST_CONCURRENCY}, "
+              f"characters={len(text)}.", flush=True)
+
+        async def run_one(index: int) -> float:
+            async with semaphore:
+                duration = await synthesize_chunk(parts[index], voice, rate, paths[index], verify_audio=True)
+                if duration is None or duration <= 0:
+                    raise RuntimeError("Missing verified duration.")
+                print(f"Edge: part {index + 1}/{len(parts)} verified ({duration:.2f}s).", flush=True)
+                return duration
+
+        results = await asyncio.gather(*(run_one(i) for i in range(len(parts))), return_exceptions=True)
+        for result in results:
+            if isinstance(result, BaseException):
+                raise RuntimeError("Edge chapter is incomplete; refusing to publish it.") from result
+        merged = root / "chapter.mp3"
+        await asyncio.to_thread(merge_mp3, paths, merged, root)
+        actual_duration = await asyncio.to_thread(validate_edge_mp3, merged)
+        expected_duration = sum(results)
+        if abs(actual_duration - expected_duration) > max(0.5, 0.1 * len(parts)):
+            raise RuntimeError(f"Merged Edge chapter duration mismatch: {actual_duration:.2f}s "
+                               f"vs {expected_duration:.2f}s.")
+        merged.replace(output)
+
+
 async def create_audio_segment(
     payload: dict[str, Any],
     output_dir: Path,
@@ -566,7 +665,10 @@ async def create_audio_segment(
 
     output_dir.mkdir(parents=True, exist_ok=True)
     destination = output_dir / f"tts {segment_index:03d}-{len(chapter_texts):03d}.mp3"
-    await synthesize_chunk(chapter_texts[segment_index - 1], voice, rate, destination)
+    if voice in EDGE_VOICES:
+        await synthesize_edge_chapter(chapter_texts[segment_index - 1], voice, rate, destination)
+    else:
+        await synthesize_chunk(chapter_texts[segment_index - 1], voice, rate, destination)
     return {
         "segment_index": segment_index,
         "total_segments": len(chapter_texts),

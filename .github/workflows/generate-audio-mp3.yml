@@ -46,6 +46,7 @@ jobs:
       segment_matrix: ${{ steps.plan.outputs.segment_matrix }}
       segment_count: ${{ steps.plan.outputs.segment_count }}
       piper: ${{ steps.plan.outputs.piper }}
+      effective_parallel: ${{ steps.plan.outputs.effective_parallel }}
     steps:
       - name: Checkout worker
         uses: actions/checkout@v4
@@ -85,6 +86,7 @@ jobs:
         id: plan
         env:
           JOB_ID: ${{ inputs.job_id }}
+          REQUESTED_PARALLEL: ${{ inputs.max_parallel }}
         run: |
           python worker/run_job.py \
             --payload work/input/payload.json \
@@ -93,10 +95,14 @@ jobs:
           python - <<'PY'
           import os
           from pathlib import Path
-          from worker.run_job import read_payload, voice_runtime_flags
-          flags = voice_runtime_flags(read_payload(Path("work/input/payload.json")).get("voice"))
+          from worker.run_job import EDGE_MAX_PARALLEL_JOBS, EDGE_VOICES, normalize_voice, read_payload, voice_runtime_flags
+          voice = normalize_voice(read_payload(Path("work/input/payload.json")).get("voice"))
+          flags = voice_runtime_flags(voice)
+          requested = int(os.environ["REQUESTED_PARALLEL"])
+          effective = min(requested, EDGE_MAX_PARALLEL_JOBS) if voice in EDGE_VOICES else requested
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
               stream.write("piper=" + str(flags["piper"]).lower() + "\n")
+              stream.write("effective_parallel=" + str(effective) + "\n")
           PY
 
       - name: Restore original Piper model cache once
@@ -138,8 +144,8 @@ jobs:
     timeout-minutes: 360
     strategy:
       fail-fast: false
-      # Change max_parallel above (or this default in workflow_dispatch) to tune concurrency.
-      max-parallel: ${{ fromJSON(inputs.max_parallel) }}
+      # Edge runs two concurrent short requests per group; Piper keeps the requested limit.
+      max-parallel: ${{ fromJSON(needs.prepare.outputs.effective_parallel) }}
       matrix: ${{ fromJSON(needs.prepare.outputs.segment_matrix) }}
     steps:
       - name: Checkout worker
@@ -252,7 +258,7 @@ jobs:
             --payload work/input/payload.json \
             --output work/result \
             --merge-segments work/segments \
-            --max-parallel "${{ inputs.max_parallel }}" \
+            --max-parallel "${{ needs.prepare.outputs.effective_parallel }}" \
             --output-name "au${AUDIO_INDEX}.mp3"
 
       - name: Store completed MP3 in a private draft GitHub Release

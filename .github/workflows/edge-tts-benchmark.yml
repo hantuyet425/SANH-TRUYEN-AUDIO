@@ -1,0 +1,42 @@
+name: Edge TTS optimization benchmark
+on:
+  workflow_dispatch:
+  push:
+    branches: [edge-tts-optimize]
+permissions:
+  contents: read
+jobs:
+  regression:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install --disable-pip-version-check --timeout 30 --retries 2 -r requirements.txt
+      - run: python -m unittest discover -s tests -v
+  benchmark:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        voice: [vi-VN-HoaiMyNeural, vi-VN-NamMinhNeural]
+        mode: [before, after]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python -m pip install --disable-pip-version-check --timeout 30 --retries 2 -r requirements.txt
+      - name: Generate and validate final MP3
+        run: python -m tools.benchmark_edge_tts --voice "${{ matrix.voice }}" --mode "${{ matrix.mode }}" --output benchmark
+      - uses: actions/upload-artifact@v4
+        with:
+          name: edge-${{ matrix.voice }}-${{ matrix.mode }}
+          path: |
+            benchmark/au1.mp3
+            benchmark/benchmark.json
+          if-no-files-found: error
+          retention-days: 7
