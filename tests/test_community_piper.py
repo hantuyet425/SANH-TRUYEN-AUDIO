@@ -19,8 +19,8 @@ class CommunityPiperTests(unittest.TestCase):
             self.assertEqual(set(files), {filename, filename + ".json"})
             self.assertTrue(all(len(digest) == 64 for digest in files.values()))
             with patch.object(worker, "synthesize_piper") as piper, patch.object(worker.edge_tts, "Communicate") as edge:
-                asyncio.run(worker.synthesize_chunk("Xin chào.", key, "+25%", Path("test.m4a")))
-                piper.assert_called_once_with("Xin chào.", "+25%", Path("test.m4a"),
+                asyncio.run(worker.synthesize_chunk("Xin chào.", key, "+25%", Path("test.mp3")))
+                piper.assert_called_once_with("Xin chào.", "+25%", Path("test.mp3"),
                                               model_path=Path("models") / filename)
                 edge.assert_not_called()
 
@@ -29,8 +29,8 @@ class CommunityPiperTests(unittest.TestCase):
         self.assertIn("nmh19xx/mhtools-piper-voices", base)
         self.assertEqual(set(files), {"ngochuyennew.onnx", "ngochuyennew.onnx.json"})
         with patch.object(worker, "synthesize_piper") as piper:
-            asyncio.run(worker.synthesize_chunk("Xin chào.", worker.PIPER_VOICE, "+25%", Path("test.m4a")))
-            piper.assert_called_once_with("Xin chào.", "+25%", Path("test.m4a"))
+            asyncio.run(worker.synthesize_chunk("Xin chào.", worker.PIPER_VOICE, "+25%", Path("test.mp3")))
+            piper.assert_called_once_with("Xin chào.", "+25%", Path("test.mp3"))
         for voice in worker.EDGE_VOICES:
             self.assertEqual(worker.voice_runtime_flags(voice), {"piper": False})
             self.assertEqual(worker.chapters_per_group_for_voice(voice), 1)
