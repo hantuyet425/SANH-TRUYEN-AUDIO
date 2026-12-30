@@ -46,6 +46,7 @@ jobs:
       segment_matrix: ${{ steps.plan.outputs.segment_matrix }}
       segment_count: ${{ steps.plan.outputs.segment_count }}
       piper: ${{ steps.plan.outputs.piper }}
+      audio_extension: ${{ steps.plan.outputs.audio_extension }}
       piper_voice: ${{ steps.plan.outputs.piper_voice }}
       model_file: ${{ steps.plan.outputs.model_file }}
       effective_parallel: ${{ steps.plan.outputs.effective_parallel }}
@@ -97,13 +98,14 @@ jobs:
           python - <<'PY'
           import os
           from pathlib import Path
-          from worker.run_job import COMMUNITY_PIPER_MODELS, EDGE_MAX_PARALLEL_JOBS, EDGE_VOICES, PIPER_VOICE, normalize_voice, read_payload, voice_runtime_flags
+          from worker.run_job import COMMUNITY_PIPER_MODELS, EDGE_MAX_PARALLEL_JOBS, EDGE_VOICES, PIPER_VOICE, audio_extension_for_voice, normalize_voice, read_payload, voice_runtime_flags
           voice = normalize_voice(read_payload(Path("work/input/payload.json")).get("voice"))
           flags = voice_runtime_flags(voice)
           requested = int(os.environ["REQUESTED_PARALLEL"])
           effective = min(requested, EDGE_MAX_PARALLEL_JOBS) if voice in EDGE_VOICES else requested
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
               stream.write("piper=" + str(flags["piper"]).lower() + "\n")
+              stream.write("audio_extension=" + audio_extension_for_voice(voice) + "\n")
               if flags["piper"]:
                   model = "ngochuyennew.onnx" if voice == PIPER_VOICE else COMMUNITY_PIPER_MODELS[voice]
                   cache_key = ("piper-ngochuyen-original-88bc2147-c5d8d0f6-v2" if voice == PIPER_VOICE
@@ -192,7 +194,7 @@ jobs:
         if: needs.prepare.outputs.piper == 'true'
         run: python tools/prepare_piper_model.py --output models --verify-only --voice "${{ needs.prepare.outputs.piper_voice }}"
 
-      - name: Set up MP3 encoder without apt
+      - name: Set up audio encoder without apt
         timeout-minutes: 3
         run: |
           if ! command -v ffmpeg >/dev/null; then
@@ -200,7 +202,7 @@ jobs:
             python tools/setup_ffmpeg.py
           fi
 
-      - name: Synthesize chapter group into one MP3
+      - name: Synthesize chapter group into one audio file
         env:
           JOB_ID: ${{ inputs.job_id }}
           SEGMENT_INDEX: ${{ matrix.segment_index }}
@@ -210,11 +212,11 @@ jobs:
             --output work/segment \
             --segment-index "$SEGMENT_INDEX"
 
-      - name: Upload chapter group MP3 result
+      - name: Upload chapter group audio result
         uses: actions/upload-artifact@v4
         with:
           name: tts-${{ matrix.segment_label }}-of-${{ needs.prepare.outputs.segment_count }}
-          path: work/segment/tts ${{ matrix.segment_label }}-*.mp3
+          path: work/segment/tts ${{ matrix.segment_label }}-*.${{ needs.prepare.outputs.audio_extension }}
           if-no-files-found: error
           retention-days: 1
 
@@ -234,7 +236,7 @@ jobs:
         with:
           python-version: "3.11"
 
-      - name: Set up MP3 encoder without apt
+      - name: Set up audio encoder without apt
         timeout-minutes: 3
         run: |
           if ! command -v ffmpeg >/dev/null; then
@@ -251,41 +253,43 @@ jobs:
           name: audio-payload-${{ inputs.job_id }}
           path: work/input
 
-      - name: Download every chapter group MP3
+      - name: Download every chapter group audio file
         uses: actions/download-artifact@v4
         with:
           pattern: tts-*
           path: work/segments
           merge-multiple: true
 
-      - name: Merge all chapter group MP3 files in original order into one audiobook
+      - name: Merge all chapter group audio files in original order into one audiobook
         env:
           JOB_ID: ${{ inputs.job_id }}
           AUDIO_INDEX: ${{ github.run_number }}
+          AUDIO_EXTENSION: ${{ needs.prepare.outputs.audio_extension }}
         run: |
           python worker/run_job.py \
             --payload work/input/payload.json \
             --output work/result \
             --merge-segments work/segments \
             --max-parallel "${{ needs.prepare.outputs.effective_parallel }}" \
-            --output-name "au${AUDIO_INDEX}.mp3"
+            --output-name "au${AUDIO_INDEX}.${AUDIO_EXTENSION}"
 
-      - name: Store completed MP3 in a private draft GitHub Release
+      - name: Store completed audiobook in a private draft GitHub Release
         id: release
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPOSITORY: ${{ github.repository }}
           JOB_ID: ${{ inputs.job_id }}
+          AUDIO_EXTENSION: ${{ needs.prepare.outputs.audio_extension }}
         run: |
           set -euo pipefail
-          mp3="work/result/au${GITHUB_RUN_NUMBER}.mp3"
+          audio="work/result/au${GITHUB_RUN_NUMBER}.${AUDIO_EXTENSION}"
           tag="sanh-audio-${GITHUB_RUN_ID}-au${GITHUB_RUN_NUMBER}"
-          test -s "$mp3"
+          test -s "$audio"
           # GitHub Release assets must be smaller than 2 GiB.
-          size="$(stat -c %s "$mp3")"
+          size="$(stat -c %s "$audio")"
           if [ "$size" -ge 2147483648 ]; then
-            echo "::warning::MP3 exceeds the Release asset limit; use the ZIP fallback."
+            echo "::warning::Audio exceeds the Release asset limit; use the ZIP fallback."
             exit 1
           fi
           # Retry/re-run safely, without touching any unrelated release.
@@ -300,7 +304,7 @@ jobs:
             gh api -X DELETE "repos/${GH_REPOSITORY}/releases/$id"
           fi
           notes="$(printf 'SANH_AUDIO_V1\nRun: %s\nJob: %s\nTemporary draft audiobook; do not publish.\n' "$GITHUB_RUN_ID" "$JOB_ID")"
-          gh release create "$tag" "$mp3" --repo "$GH_REPOSITORY" --draft \
+          gh release create "$tag" "$audio" --repo "$GH_REPOSITORY" --draft \
             --target "$GITHUB_SHA" --title "AU${GITHUB_RUN_NUMBER}" --notes "$notes"
 
       - name: Upload completed audiobook ZIP fallback if Release unavailable
@@ -309,7 +313,7 @@ jobs:
         with:
           name: au${{ github.run_number }}
           path: |
-            work/result/au${{ github.run_number }}.mp3
+            work/result/au${{ github.run_number }}.${{ needs.prepare.outputs.audio_extension }}
             work/result/manifest.json
           compression-level: 0
           if-no-files-found: error

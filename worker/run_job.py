@@ -50,6 +50,11 @@ def normalize_voice(value: Any) -> str:
     return voice
 
 
+def audio_extension_for_voice(value: Any) -> str:
+    """Piper produces AAC-LC in M4A; Edge retains its native MP3."""
+    return "m4a" if normalize_voice(value) in PIPER_VOICES else "mp3"
+
+
 def chapters_per_group_for_voice(value: Any) -> int:
     voice = normalize_voice(value)
     return 1 if voice in {"vi-VN-NamMinhNeural", "vi-VN-HoaiMyNeural"} else CHAPTERS_PER_GROUP
@@ -185,7 +190,7 @@ def build_audio_plan(
 def build_chapter_audio_plan(
     text: str,
 ) -> tuple[list[dict[str, Any]], list[str]]:
-    """Create exactly one speech segment and MP3 job for each source chapter."""
+    """Create exactly one speech segment and audio job for each source chapter."""
     chapters = split_chapters(text)
     if not chapters:
         raise RuntimeError("No chapters with readable content could be created.")
@@ -330,7 +335,9 @@ def piper_input(text: str, limit: int = 600) -> str:
 
 
 def synthesize_piper(text: str, rate: str, output: Path, *, model_path: Path | None = None) -> None:
-    """Run Piper in a separate process, loading its model once per group."""
+    """Run Piper once per group and encode its PCM directly to AAC-LC."""
+    if output.suffix != ".m4a":
+        raise ValueError("Piper audio output must use the .m4a extension.")
     model = model_path if model_path is not None else Path(os.environ.get("PIPER_MODEL_PATH", "models/ngochuyennew.onnx"))
     if not model.is_file() or not Path(str(model) + ".json").is_file():
         raise RuntimeError("Piper model/config missing; provision the verified model first.")
@@ -353,15 +360,15 @@ def synthesize_piper(text: str, rate: str, output: Path, *, model_path: Path | N
         )
         if not wav.is_file() or wav.stat().st_size <= 44:
             raise RuntimeError("Piper returned no audio.")
-        encoded = root / "speech.mp3"
+        encoded = root / "speech.m4a"
         subprocess.run(
             ["ffmpeg", "-hide_banner", "-loglevel", "error", "-xerror", "-y",
              "-i", str(wav), "-ac", "1", "-ar", "22050",
-             "-c:a", "libmp3lame", "-b:a", "128k", str(encoded)],
+             "-c:a", "aac", "-profile:a", "aac_low", "-b:a", "64k", str(encoded)],
             check=True,
         )
         if not encoded.is_file() or encoded.stat().st_size == 0:
-            raise RuntimeError("Piper MP3 encoding failed.")
+            raise RuntimeError("Piper AAC/M4A encoding failed.")
         import shutil
         shutil.copyfile(encoded, output)
 
@@ -484,10 +491,14 @@ async def synthesize_segments(
     return [path for _text, path in segments]
 
 
-def merge_mp3(parts: list[Path], output: Path, work_dir: Path) -> None:
-    """Join MP3 segments in the exact order supplied using ffmpeg's concat demuxer."""
+def _concat_audio(parts: list[Path], output: Path, work_dir: Path) -> None:
+    """Join segments of the same codec and container without re-encoding."""
     if not parts:
         raise RuntimeError("No synthesized audio segments are available to merge.")
+    if output.suffix not in {".mp3", ".m4a"} or any(
+        part.suffix != output.suffix for part in parts
+    ):
+        raise RuntimeError("Audio segments must match the output format.")
     concat_list = work_dir / "audiobook-concat.txt"
     lines = []
     for part in parts:
@@ -498,7 +509,9 @@ def merge_mp3(parts: list[Path], output: Path, work_dir: Path) -> None:
         [
             "ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
             "-f", "concat", "-safe", "0", "-i", str(concat_list),
-            "-c", "copy", str(output),
+            "-c", "copy",
+            *(["-movflags", "+faststart"] if output.suffix == ".m4a" else []),
+            str(output),
         ],
         check=True,
         stdout=subprocess.DEVNULL,
@@ -509,6 +522,18 @@ def merge_mp3(parts: list[Path], output: Path, work_dir: Path) -> None:
         raise RuntimeError("ffmpeg did not produce a valid audiobook file.")
 
 
+def merge_mp3(parts: list[Path], output: Path, work_dir: Path) -> None:
+    """Preserve the existing Edge MP3 stream-copy merge."""
+    _concat_audio(parts, output, work_dir)
+
+
+def merge_audio_parts(parts: list[Path], output: Path, work_dir: Path) -> None:
+    if output.suffix == ".mp3":
+        merge_mp3(parts, output, work_dir)
+    else:
+        _concat_audio(parts, output, work_dir)
+
+
 async def create_audio(
     payload: dict[str, Any],
     output_dir: Path,
@@ -517,6 +542,7 @@ async def create_audio(
     """Legacy single-run path, retaining in-process concurrency for local testing."""
     text = payload["text"]
     voice = normalize_voice(payload.get("voice"))
+    extension = audio_extension_for_voice(voice)
     rate = rate_string(float(payload.get("rate", 1.0)))
 
     chapter_manifest, segment_texts = build_audio_plan(text, max_chars=max_chars)
@@ -526,7 +552,7 @@ async def create_audio(
         temp_root = Path(temp_name)
         segment_jobs: list[tuple[str, Path]] = []
         for index, chunk in enumerate(segment_texts, start=1):
-            segment_jobs.append((chunk, temp_root / f"segment_{index:06d}.mp3"))
+            segment_jobs.append((chunk, temp_root / f"segment_{index:06d}.{extension}"))
 
         ordered_paths = await synthesize_segments(
             segment_jobs,
@@ -534,11 +560,11 @@ async def create_audio(
             rate,
             max_concurrency=MAX_CONCURRENT_SEGMENTS,
         )
-        audiobook_path = output_dir / "audiobook.mp3"
-        merge_mp3(ordered_paths, audiobook_path, temp_root)
+        audiobook_path = output_dir / f"audiobook.{extension}"
+        merge_audio_parts(ordered_paths, audiobook_path, temp_root)
 
     manifest = {
-        "audio_file": "audiobook.mp3",
+        "audio_file": f"audiobook.{extension}",
         "voice": voice,
         "rate": rate,
         "parallel_segments": MAX_CONCURRENT_SEGMENTS,
@@ -566,13 +592,14 @@ async def create_audio_shard(
     shard_index: int,
     shard_count: int = MAX_CONCURRENT_SEGMENTS,
 ) -> dict[str, Any]:
-    """Synthesize this worker's share and package plain MP3 segments in a ZIP."""
+    """Synthesize this worker's share and package audio segments in a ZIP."""
     if shard_count != MAX_CONCURRENT_SEGMENTS:
         raise RuntimeError(f"Exactly {MAX_CONCURRENT_SEGMENTS} worker shards are required.")
     if not 0 <= shard_index < shard_count:
         raise RuntimeError("Invalid audio shard index.")
 
     voice = normalize_voice(payload.get("voice"))
+    extension = audio_extension_for_voice(voice)
     rate = rate_string(float(payload.get("rate", 1.0)))
     chapters, segment_texts = build_audio_plan(payload["text"])
     assigned = [
@@ -585,7 +612,7 @@ async def create_audio_shard(
     with tempfile.TemporaryDirectory(prefix=f"sanh-audio-shard-{shard_index}-") as temp_name:
         temp_root = Path(temp_name)
         for index, chunk in assigned:
-            destination = temp_root / f"segment_{index:06d}.mp3"
+            destination = temp_root / f"segment_{index:06d}.{extension}"
             await synthesize_chunk(chunk, voice, rate, destination)
 
         partial_manifest = {
@@ -661,8 +688,9 @@ async def create_audio_segment(
     output_dir: Path,
     segment_index: int,
 ) -> dict[str, Any]:
-    """Synthesize a voice-specific group of whole chapters as one ordinary MP3."""
+    """Synthesize a voice-specific group of whole chapters as one audio file."""
     voice = normalize_voice(payload.get("voice"))
+    extension = audio_extension_for_voice(voice)
     rate = rate_string(float(payload.get("rate", 1.0)))
 
     group_size = chapters_per_group_for_voice(voice)
@@ -673,7 +701,7 @@ async def create_audio_segment(
         )
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    destination = output_dir / f"tts {segment_index:03d}-{len(chapter_texts):03d}.mp3"
+    destination = output_dir / f"tts {segment_index:03d}-{len(chapter_texts):03d}.{extension}"
     if voice in EDGE_VOICES:
         await synthesize_edge_chapter(chapter_texts[segment_index - 1], voice, rate, destination)
     else:
@@ -691,24 +719,27 @@ def merge_audio_segments(
     segments_dir: Path,
     output_dir: Path,
     max_parallel: int = DEFAULT_MAX_PARALLEL_JOBS,
-    output_name: str = "au1.mp3",
+    output_name: str | None = None,
 ) -> dict[str, Any]:
-    """Merge one MP3 per chapter group into one ordered auN.mp3 audiobook."""
+    """Merge chapter groups in source order into the voice-specific audiobook."""
     voice = normalize_voice(payload.get("voice"))
+    extension = audio_extension_for_voice(voice)
     rate = rate_string(float(payload.get("rate", 1.0)))
     if max_parallel not in {1, 2, 3, 4, 6, 8, 10, 20, 30, 50}:
         raise RuntimeError("max_parallel must be one of: 1, 2, 3, 4, 6, 8, 10, 20, 30, 50.")
-    if not re.fullmatch(r"au[1-9][0-9]*\.mp3", output_name):
-        raise RuntimeError("output_name must use the au1.mp3, au2.mp3, ... naming format.")
+    if output_name is None:
+        output_name = f"au1.{extension}"
+    if not re.fullmatch(rf"au[1-9][0-9]*\.{extension}", output_name):
+        raise RuntimeError(f"output_name must use the au1.{extension}, au2.{extension}, ... naming format.")
 
     group_size = chapters_per_group_for_voice(voice)
     chapter_manifest, chapter_texts = build_group_audio_plan(payload["text"], group_size)
     expected_indices = list(range(1, len(chapter_texts) + 1))
     actual_files = {
-        path.name for path in segments_dir.glob("tts *.mp3") if path.is_file()
+        path.name for path in segments_dir.glob("tts *") if path.is_file()
     }
     expected_files = {
-        f"tts {index:03d}-{len(chapter_texts):03d}.mp3"
+        f"tts {index:03d}-{len(chapter_texts):03d}.{extension}"
         for index in expected_indices
     }
     if actual_files != expected_files:
@@ -723,13 +754,13 @@ def merge_audio_segments(
         temp_root = Path(temp_name)
         ordered_paths: list[Path] = []
         for index in expected_indices:
-            source = segments_dir / f"tts {index:03d}-{len(chapter_texts):03d}.mp3"
-            destination = temp_root / f"group_{index:06d}.mp3"
+            source = segments_dir / f"tts {index:03d}-{len(chapter_texts):03d}.{extension}"
+            destination = temp_root / f"group_{index:06d}.{extension}"
             destination.write_bytes(source.read_bytes())
             ordered_paths.append(destination)
 
         audiobook = output_dir / output_name
-        merge_mp3(ordered_paths, audiobook, temp_root)
+        merge_audio_parts(ordered_paths, audiobook, temp_root)
 
     manifest = {
         "audio_file": output_name,
@@ -758,7 +789,7 @@ def merge_audio_segments(
 
 
 def merge_audio_shards(partials_dir: Path, output_dir: Path) -> dict[str, Any]:
-    """Merge four ZIP packages containing ordinary MP3 segments."""
+    """Merge four ZIP packages containing voice-specific audio segments."""
     partial_archives = sorted(partials_dir.glob("partial-*.zip"))
     if len(partial_archives) != MAX_CONCURRENT_SEGMENTS:
         raise RuntimeError(
@@ -788,11 +819,12 @@ def merge_audio_shards(partials_dir: Path, output_dir: Path) -> dict[str, Any]:
                         ):
                             if manifest.get(field) != reference_manifest.get(field):
                                 raise RuntimeError("Audio shard metadata does not match.")
+                    extension = audio_extension_for_voice(manifest.get("voice"))
                     for index in manifest.get("assigned_indices", []):
                         index = int(index)
                         if index in found_indices:
                             raise RuntimeError("Duplicate audio segment received from matrix workers.")
-                        name = f"segment_{index:06d}.mp3"
+                        name = f"segment_{index:06d}.{extension}"
                         if name not in archive.namelist():
                             raise RuntimeError(f"Audio shard is missing segment {index}.")
                         (segment_root / name).write_bytes(archive.read(name))
@@ -811,14 +843,15 @@ def merge_audio_shards(partials_dir: Path, output_dir: Path) -> dict[str, Any]:
                 f"Audio shards are incomplete (missing={missing}, unexpected={extra})."
             )
 
+        extension = audio_extension_for_voice(reference_manifest["voice"])
         ordered_paths = [
-            segment_root / f"segment_{index:06d}.mp3"
+            segment_root / f"segment_{index:06d}.{extension}"
             for index in range(1, total_segments + 1)
         ]
-        audiobook = output_dir / "audiobook.mp3"
-        merge_mp3(ordered_paths, audiobook, temp_root)
+        audiobook = output_dir / f"audiobook.{extension}"
+        merge_audio_parts(ordered_paths, audiobook, temp_root)
         final_manifest = {
-            "audio_file": "audiobook.mp3",
+            "audio_file": f"audiobook.{extension}",
             "voice": reference_manifest["voice"],
             "rate": reference_manifest["rate"],
             "parallel_segments": MAX_CONCURRENT_SEGMENTS,
@@ -851,7 +884,7 @@ def main() -> None:
     parser.add_argument("--merge-segments", type=Path)
     parser.add_argument("--segment-limit", type=int, default=MAX_SEGMENT_CHARACTERS)
     parser.add_argument("--max-parallel", type=int, choices=(1, 2, 3, 4, 6, 8, 10, 20, 30, 50), default=DEFAULT_MAX_PARALLEL_JOBS)
-    parser.add_argument("--output-name", default="au1.mp3")
+    parser.add_argument("--output-name", help="Override the au1.<voice format> output filename.")
     args = parser.parse_args()
 
     args.output.mkdir(parents=True, exist_ok=True)
@@ -879,7 +912,7 @@ def main() -> None:
         summary = write_segment_matrix_outputs(payload["text"], output_path, group_size)
         print(
             f"Prepared {summary['segment_count']} visible TTS group job(s) "
-            f"(up to {group_size} chapters per MP3)."
+            f"(up to {group_size} chapters per audio file)."
         )
         return
 

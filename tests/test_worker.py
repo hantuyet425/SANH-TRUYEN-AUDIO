@@ -241,7 +241,7 @@ class AudioWorkerTests(unittest.TestCase):
             self.assertNotIn("Nội dung A", output.read_text(encoding="utf-8"))
             self.assertNotIn("Nội dung B", output.read_text(encoding="utf-8"))
 
-    def test_two_chapter_job_saves_both_whole_chapters_as_one_mp3(self):
+    def test_two_chapter_job_saves_both_whole_chapters_as_one_m4a(self):
         async def fake_synthesize(text, voice, rate, destination):
             destination.write_bytes(("tts:" + text).encode("utf-8"))
         payload = {
@@ -257,9 +257,9 @@ class AudioWorkerTests(unittest.TestCase):
             self.assertEqual(summary["segment_index"], 1)
             self.assertEqual(summary["total_segments"], 1)
             self.assertEqual(summary["characters"], len(expected))
-            self.assertEqual([p.name for p in output.iterdir()], ["tts 001-001.mp3"])
+            self.assertEqual([p.name for p in output.iterdir()], ["tts 001-001.m4a"])
             self.assertEqual(
-                (output / "tts 001-001.mp3").read_bytes(),
+                (output / "tts 001-001.m4a").read_bytes(),
                 ("tts:" + expected).encode("utf-8"),
             )
 
@@ -280,15 +280,15 @@ class AudioWorkerTests(unittest.TestCase):
             segments = root / "segments"
             segments.mkdir()
             for index, value in enumerate((b"chapter-1|chapter-2", b"chapter-3"), start=1):
-                (segments / f"tts {index:03d}-002.mp3").write_bytes(value)
-            with patch.object(run_job, "merge_mp3", side_effect=fake_merge):
+                (segments / f"tts {index:03d}-002.m4a").write_bytes(value)
+            with patch.object(run_job, "_concat_audio", side_effect=fake_merge):
                 summary = merge_audio_segments(
                     payload, segments, root / "result", max_parallel=50,
-                    output_name="au7.mp3",
+                    output_name="au7.m4a",
                 )
             self.assertEqual(summary["segments"], 2)
             self.assertEqual(summary["chapters"], 3)
-            self.assertEqual((root / "result" / "au7.mp3").read_bytes(),
+            self.assertEqual((root / "result" / "au7.m4a").read_bytes(),
                              b"chapter-1|chapter-2|chapter-3")
             manifest = json.loads((root / "result" / "manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(manifest["total_segments"], 2)
@@ -297,7 +297,7 @@ class AudioWorkerTests(unittest.TestCase):
             self.assertEqual(manifest["chapters_per_group"], 2)
             self.assertEqual(manifest["parallel_groups"], 50)
             self.assertEqual([c["first_segment"] for c in manifest["chapters"]], [1, 1, 2])
-            self.assertEqual(manifest["audio_file"], "au7.mp3")
+            self.assertEqual(manifest["audio_file"], "au7.m4a")
             self.assertEqual(manifest["parallel_chapters"], 50)
 
     def test_merge_rejects_a_missing_group_mp3(self):

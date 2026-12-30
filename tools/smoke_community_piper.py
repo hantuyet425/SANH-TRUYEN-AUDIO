@@ -29,16 +29,17 @@ def main():
     for index in (1, 2):
         asyncio.run(create_audio_segment(payload, args.output / "segments", index))
     manifest = merge_audio_segments(payload, args.output / "segments", args.output)
-    mp3 = args.output / "au1.mp3"
-    raw = subprocess.check_output(["ffmpeg", "-v", "error", "-xerror", "-i", str(mp3),
+    assert manifest["audio_file"] == "au1.m4a"
+    audio = args.output / manifest["audio_file"]
+    raw = subprocess.check_output(["ffmpeg", "-v", "error", "-xerror", "-i", str(audio),
                                    "-f", "s16le", "-ac", "1", "-ar", "22050", "-"])
     duration = len(raw) / (22050 * 2)
-    assert duration > 5 and mp3.stat().st_size > 128
-    assert len(list((args.output / "segments").glob("tts *.mp3"))) == 2
-    # Validate both group files as well as the final ordered MP3.
+    assert duration > 5 and audio.stat().st_size > 128
+    assert len(list((args.output / "segments").glob("tts *.m4a"))) == 2
+    # Validate both group files as well as the final ordered M4A.
     print("PIPER_COMMUNITY_SMOKE " + json.dumps({
         "voice": args.voice, "groups": 2, "chapters": 3, "duration_seconds": round(duration, 2),
-        "elapsed_seconds": round(time.monotonic() - start, 2), "output_bytes": mp3.stat().st_size,
+        "elapsed_seconds": round(time.monotonic() - start, 2), "output_bytes": audio.stat().st_size,
     }), flush=True)
 
 if __name__ == "__main__":

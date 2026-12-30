@@ -14,6 +14,8 @@ def main():
                             capture_output=True, text=True, check=True, timeout=15)
     if 'libmp3lame' not in result.stdout:
         raise RuntimeError('Packaged FFmpeg does not support MP3 encoding')
+    if not any(line.split()[1:2] == ['aac'] for line in result.stdout.splitlines()):
+        raise RuntimeError('Packaged FFmpeg does not support AAC encoding')
     directory = Path(os.environ.get('RUNNER_TEMP', tempfile.gettempdir()))/'sanh-ffmpeg'
     directory.mkdir(parents=True, exist_ok=True)
     target = directory/('ffmpeg.exe' if os.name == 'nt' else 'ffmpeg')
